@@ -51,5 +51,18 @@ services:
       api:
         condition: service_healthy
 
+
+  backend-test:
+    profiles: ["test"]
+    build:
+      context: ./backend
+      target: build
+    environment:
+      MONGO_TEST_URI: mongodb://mongo:27017/?replicaSet=rs0
+    command: ["go", "test", "-count=1", "./..."]
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+
 volumes:
   mongo-data:
