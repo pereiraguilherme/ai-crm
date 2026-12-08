@@ -10,7 +10,7 @@ Staff operations use the [staff API conventions](./client-task-contract.md).
 | `GET /api/staff/reviews` | Lists agency reviews. Accepts a client filter and cursor. |
 | `GET /api/staff/reviews/{id}/link` | Returns the share URL for a live review to a manager in the agency. |
 | `POST /api/review/{id}/session` | Exchanges the fragment secret, from the configured app origin, for a review-scoped cookie. |
-| `GET /api/review/{id}` | Returns the exact submitted versions and any recorded decisions. |
+| `GET /api/review/{id}` | Returns the exact submitted versions, recorded decisions, expiry, and current server time. |
 | `GET /api/review/{id}/media/{contentId}/{index}` | Streams one allowed preview, including a single video byte range. |
 | `POST /api/review/{id}/decisions/{contentId}` | Accepts approval or a request for changes and updates the content stage. A request for changes creates one manager follow-up. |
 
