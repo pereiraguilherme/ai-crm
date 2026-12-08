@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import ContentBoard from './Content.jsx'
 import {
   Board, BoardDetail, DateTimeField, Field, LoadState, SaveForm, Select, Timestamp,
@@ -7,6 +7,35 @@ import {
 
 const statuses = ['backlog', 'todo', 'in_progress', 'done']
 const statusLabel = { backlog: 'Backlog', todo: 'To do', in_progress: 'In progress', done: 'Done' }
+const views = { tasks: 'Tasks', content: 'Content', clients: 'Clients', audit: 'Audit' }
+
+function readRoute() {
+  const params = new URLSearchParams(window.location.search)
+  return { view: params.get('view') ?? 'tasks', id: params.get('id') }
+}
+
+function useWorkspaceRoute() {
+  const [route, setRoute] = useState(readRoute)
+  useEffect(() => {
+    const restore = () => setRoute(readRoute())
+    window.addEventListener('popstate', restore)
+    return () => window.removeEventListener('popstate', restore)
+  }, [])
+
+  function navigate(view, id = null, { replace = false } = {}) {
+    const url = new URL(window.location.href)
+    if (view === 'tasks' && id === null) url.searchParams.delete('view')
+    else url.searchParams.set('view', view)
+    if (id === null) url.searchParams.delete('id')
+    else url.searchParams.set('id', id)
+    if (url.href === window.location.href) return
+    const update = replace ? 'replaceState' : 'pushState'
+    window.history[update](window.history.state, '', url)
+    setRoute(readRoute())
+  }
+  return [route, navigate]
+}
+
 function Identity({ api, clientId, changed }) {
   const path = '/clients/' + segment(clientId) + '/visual-identity'
   const query = useLoad(api, path)
@@ -108,11 +137,18 @@ function ContentPicker({ api, clientId, selected }) {
 function TaskForm({ api, task, manager, saved }) {
   const [kind, setKind] = useState(task?.kind ?? 'customer')
   const [clientId, setClientId] = useState(task?.clientId ?? '')
+  const [assigneeId, setAssigneeId] = useState(task?.assigneeId ?? '')
+  const [briefRevisionId, setBriefRevisionId] = useState(task?.briefRevisionId ?? '')
   const clients = useLoad(api, manager ? '/clients' : null, true)
   const staff = useLoad(api, manager ? '/members' : null)
   const revisions = useLoad(api, manager && clientId ? '/clients/' + segment(clientId) + '/brief/revisions' : null, true)
-  const pinned = task?.clientId === clientId ? task?.briefRevisionId : ''
   const memberItems = staff.data?.items ?? []
+
+  function changeClient(nextClientId) {
+    if (nextClientId === clientId) return
+    setClientId(nextClientId)
+    setBriefRevisionId('')
+  }
 
   return <>
     {manager && <><LoadState query={clients} /><LoadState query={staff} /><LoadState query={revisions} /></>}
@@ -127,7 +163,7 @@ function TaskForm({ api, task, manager, saved }) {
         }
         if (manager) {
           Object.assign(values, {
-            kind, clientId, assigneeId: form.get('assigneeId'), briefRevisionId: form.get('briefRevisionId'),
+            kind, clientId, assigneeId, briefRevisionId,
             dueAt: readLocalDate(form, 'dueAt', task?.dueAt),
             contentIds: form.getAll('contentIds'),
           })
@@ -141,27 +177,30 @@ function TaskForm({ api, task, manager, saved }) {
       {manager && <>
         <Select name="kind" label="Kind" value={kind} onChange={event => {
           setKind(event.target.value)
-          if (event.target.value === 'internal') setClientId('')
+          if (event.target.value === 'internal') changeClient('')
         }}>
           <option value="customer">Customer</option><option value="internal">Internal</option>
         </Select>
         {kind === 'customer' && <Select name="clientId" label="Client" value={clientId} required
-          onChange={event => setClientId(event.target.value)}>
+          onChange={event => changeClient(event.target.value)}>
           <option value="">No client</option>
           {clientId && !clients.items.some(item => item.id === clientId) &&
             <option value={clientId}>{task?.client?.name ?? clientId}</option>}
           {clients.items.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
         </Select>}
-        <Select name="assigneeId" label="Assignee" defaultValue={task?.assigneeId ?? ''}>
+        <Select name="assigneeId" label="Assignee" value={assigneeId}
+          onChange={event => setAssigneeId(event.target.value)}>
           <option value="">Unassigned</option>
-          {task?.assigneeId && !memberItems.some(item => item.userId === task.assigneeId) &&
-            <option value={task.assigneeId}>{task.assigneeId}</option>}
+          {assigneeId && !memberItems.some(item => item.userId === assigneeId) &&
+            <option key={assigneeId} value={assigneeId}>{assigneeId}</option>}
           {memberItems.map(item => <option value={item.userId} key={item.userId}>{item.userId} ({item.role})</option>)}
         </Select>
         <DateTimeField name="dueAt" label="Due date" value={task?.dueAt} />
-        <Select key={clientId} name="briefRevisionId" label="Brief revision" defaultValue={pinned ?? ''}>
+        <Select name="briefRevisionId" label="Brief revision" value={briefRevisionId}
+          onChange={event => setBriefRevisionId(event.target.value)}>
           <option value="">No pinned revision</option>
-          {pinned && !revisions.items.some(item => item.id === pinned) && <option value={pinned}>{pinned}</option>}
+          {briefRevisionId && !revisions.items.some(item => item.id === briefRevisionId) &&
+            <option key={briefRevisionId} value={briefRevisionId}>{briefRevisionId}</option>}
           {revisions.items.map(item => <option value={item.id} key={item.id}>Revision {item.number}</option>)}
         </Select>
         {clientId && <ContentPicker key={clientId} api={api} clientId={clientId}
@@ -201,7 +240,7 @@ function LinkedContent({ task, catalog, openContent }) {
   </ul>
 }
 
-function TaskEditor({ api, id, manager, catalog, openContent, changed, select }) {
+function TaskEditor({ api, id, manager, catalog, openContent, select }) {
   const query = useLoad(api, id ? '/tasks/' + segment(id) : null)
   const task = query.data
   const [showIdentity, setShowIdentity] = useState(false)
@@ -212,7 +251,7 @@ function TaskEditor({ api, id, manager, catalog, openContent, changed, select })
     {!manager && task?.dueAt && <p>Due <Timestamp value={task.dueAt} /></p>}
     {task && <LinkedContent task={task} catalog={catalog} openContent={openContent} />}
     {(!id || task) && <TaskForm key={task?.version} api={api} task={task} manager={manager}
-      saved={record => { changed(); id ? query.reload() : select(record.id) }} />}
+      saved={record => { id ? query.reload() : select(record.id, { replace: true }) }} />}
     {!manager && task?.clientId && <>
       <button type="button" aria-expanded={showIdentity} onClick={() => setShowIdentity(value => !value)}>
         {showIdentity ? 'Hide visual identity' : 'Open visual identity'}
@@ -223,14 +262,14 @@ function TaskEditor({ api, id, manager, catalog, openContent, changed, select })
   </section>
 }
 
-function Tasks({ api, manager, id, setId, openContent }) {
+function Tasks({ api, manager, id, setId, openContent, refresh }) {
   const [status, setStatus] = useState('')
   const [clientId, setClientId] = useState('')
   const clients = useLoad(api, manager ? '/clients' : null, true)
   const filters = new URLSearchParams()
   if (status) filters.set('status', status)
   if (manager && clientId) filters.set('clientId', clientId)
-  const list = useLoad(api, '/tasks' + (filters.size ? '?' + filters : ''), true)
+  const list = useLoad(api, '/tasks' + (filters.size ? '?' + filters : ''), true, refresh)
   const hasLinkedContent = list.items.some(task => task.contentIds?.length)
   const catalog = useLoad(api, hasLinkedContent ? '/content' : null, true)
   return <section>
@@ -260,8 +299,7 @@ function Tasks({ api, manager, id, setId, openContent }) {
     {list.data && !list.items.length && <p>No tasks found.</p>}
     <LoadState query={list} />
     {id !== null && <BoardDetail key={id} label="Task details" close={() => setId(null)}>
-      <TaskEditor api={api} id={id} manager={manager} catalog={catalog} openContent={openContent}
-        changed={list.reload} select={setId} />
+      <TaskEditor api={api} id={id} manager={manager} catalog={catalog} openContent={openContent} select={setId} />
     </BoardDetail>}
   </section>
 }
@@ -291,23 +329,28 @@ function Audit({ api }) {
 }
 
 export default function Staff({ membership, getToken }) {
-  const api = useApi(getToken, membership.agencyId, membership.userId)
+  const [taskRefresh, setTaskRefresh] = useState(0)
+  const [contentRefresh, setContentRefresh] = useState(0)
+  const changed = useCallback(path => {
+    if (/^\/tasks(?:\/[^/]+)?$/.test(path)) setTaskRefresh(value => value + 1)
+    if (/^\/content(?:\/|$)/.test(path)) setContentRefresh(value => value + 1)
+  }, [])
+  const api = useApi(getToken, membership.agencyId, membership.userId, changed)
   const manager = membership.role === 'manager'
-  const [tab, setTab] = useState('Tasks')
-  const [taskId, setTaskId] = useState(null)
-  const [contentId, setContentId] = useState(null)
-  const tabs = manager ? ['Tasks', 'Content', 'Clients', 'Audit'] : ['Tasks', 'Content']
+  const [route, navigate] = useWorkspaceRoute()
+  const tabs = manager ? Object.keys(views) : ['tasks', 'content']
+  const view = tabs.includes(route.view) ? route.view : 'tasks'
+  const id = route.view === view && (manager || route.id !== '') ? route.id : null
   return <div className="staff">
     <nav aria-label="Workspace sections" className="row">
       {tabs.map(name => <button type="button" key={name}
-        aria-pressed={tab === name} onClick={() => setTab(name)}>{name}</button>)}
+        aria-pressed={view === name} onClick={() => { if (view !== name) navigate(name) }}>{views[name]}</button>)}
     </nav>
-    {manager && tab === 'Clients' ? <Clients api={api} /> :
-      manager && tab === 'Audit' ? <Audit api={api} /> :
-      tab === 'Content' ? <ContentBoard api={api} manager={manager} id={contentId} select={setContentId} /> :
-      <Tasks api={api} manager={manager} id={taskId} setId={setTaskId} openContent={id => {
-        setContentId(id)
-        setTab('Content')
-      }} />}
+    {view === 'clients' ? <Clients api={api} /> :
+      view === 'audit' ? <Audit api={api} /> :
+      view === 'content' ? <ContentBoard api={api} manager={manager} id={id} refresh={contentRefresh}
+        select={(nextId, options) => navigate('content', nextId, options)} /> :
+      <Tasks api={api} manager={manager} id={id} refresh={taskRefresh}
+        setId={(nextId, options) => navigate('tasks', nextId, options)} openContent={id => navigate('content', id)} />}
   </div>
 }

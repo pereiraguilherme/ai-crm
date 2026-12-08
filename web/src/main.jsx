@@ -47,7 +47,9 @@ function Workspace() {
       <>
         {error && <p role="alert">Sign-in failed. Try again.</p>}
         {message && <p role="alert">{message}</p>}
-        <button onClick={() => loginWithRedirect().catch(() => setMessage('Unable to start sign-in. Try again.'))}>
+        <button onClick={() => loginWithRedirect({
+          appState: { returnTo: window.location.pathname + window.location.search + window.location.hash },
+        }).catch(() => setMessage('Unable to start sign-in. Try again.'))}>
           Sign in
         </button>
       </>

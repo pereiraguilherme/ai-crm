@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Board, BoardDetail, DateTimeField, Field, LoadState, SaveForm, Select, Timestamp,
   readLocalDate, segment, useLoad,
@@ -19,7 +19,10 @@ const actions = {
   versions: 'Submit version',
   publication: 'Record publication',
 }
-const creativeFields = ['title', 'caption', 'layout', 'aspectRatio', 'media']
+
+function denied(error) {
+  return error?.status === 403 || error?.status === 404
+}
 
 function Deadlines({ content }) {
   return <div className="date-fields">
@@ -32,10 +35,13 @@ function readDeadlines(form, content) {
   const approvalDueAt = readLocalDate(form, 'approvalDueAt', content?.approvalDueAt)
   const publishingDueAt = readLocalDate(form, 'publishingDueAt', content?.publishingDueAt)
   if (!approvalDueAt || !publishingDueAt) throw new Error('Enter both deadlines.')
+  return { approvalDueAt, publishingDueAt }
+}
+
+function validateDeadlines({ approvalDueAt, publishingDueAt }) {
   if (Date.parse(publishingDueAt) < Date.parse(approvalDueAt)) {
     throw new Error('The publishing deadline must be on or after the approval deadline.')
   }
-  return { approvalDueAt, publishingDueAt }
 }
 
 function NewContent({ api, clients, saved }) {
@@ -43,9 +49,11 @@ function NewContent({ api, clients, saved }) {
     <h3>New content</h3>
     <LoadState query={clients} />
     <SaveForm api={api} path="/content" method="POST" label="Create content" saved={saved}
-      payload={form => ({
-        clientId: form.get('clientId'), title: form.get('title'), ...readDeadlines(form),
-      })}>
+      payload={form => {
+        const deadlines = readDeadlines(form)
+        validateDeadlines(deadlines)
+        return { clientId: form.get('clientId'), title: form.get('title'), ...deadlines }
+      }}>
       <Select label="Client" name="clientId" required defaultValue="">
         <option value="" disabled>Choose a client</option>
         {clients.items.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
@@ -94,19 +102,35 @@ function MediaFields({ media }) {
   </fieldset>
 }
 
-function readDraft(form) {
+function mediaReference(driveFileId, driveVersion, name = '') {
+  return { driveFileId: driveFileId.trim(), driveVersion: driveVersion.trim(), name: name.trim() }
+}
+
+function readDraftChanges(form, content, manager, latest) {
   const layout = form.get('layout')
   const names = form.getAll('mediaName')
   const versions = form.getAll('driveVersion')
-  return {
+  const values = {
     title: form.get('title'),
     caption: form.get('caption'),
     ...(layout && { layout }),
     aspectRatio: form.get('aspectRatio'),
-    media: form.getAll('driveFileId').map((id, index) => ({
-      driveFileId: id.trim(), driveVersion: versions[index].trim(), name: names[index].trim(),
-    })),
+    media: form.getAll('driveFileId').map((id, index) => mediaReference(id, versions[index], names[index])),
+    ...(manager && readDeadlines(form, content)),
   }
+  const original = {
+    ...content,
+    caption: (content.caption ?? '').replace(/\r\n?/g, '\n'),
+    media: (content.media ?? []).map(file => mediaReference(file.driveFileId, file.driveVersion, file.name ?? '')),
+  }
+  const changes = Object.fromEntries(Object.entries(values).filter(([field, value]) =>
+    field === 'media' ? JSON.stringify(value) !== JSON.stringify(original.media) : value !== original[field],
+  ))
+  if (!Object.keys(changes).length) throw new Error('Change a draft field before saving.')
+  if ('approvalDueAt' in changes || 'publishingDueAt' in changes) {
+    validateDeadlines({ ...(latest ?? content), ...changes })
+  }
+  return { version: content.version, ...changes }
 }
 
 function CreativeDetails({ creative, showTitle }) {
@@ -123,8 +147,12 @@ function CreativeDetails({ creative, showTitle }) {
   </dl>
 }
 
-function Versions({ api, path, submittedVersionId }) {
+function Versions({ api, path, submittedVersionId, onUnavailable }) {
   const list = useLoad(api, path + '/versions', true)
+  useEffect(() => {
+    if (denied(list.error)) onUnavailable()
+  }, [list.error, onUnavailable])
+  if (denied(list.error)) return null
   return <section>
     <h4>Submitted versions</h4>
     {list.data && !list.items.length && <p>No versions submitted.</p>}
@@ -140,14 +168,15 @@ function Versions({ api, path, submittedVersionId }) {
   </section>
 }
 
-function ContentEditAction({ action, content, manager, api, path, saved, onBusyChange }) {
-  const properties = { api, method: 'PATCH', conflictPath: path, onBusyChange, saved }
+function ContentEditAction({ action, content, manager, api, path, saved, onBusyChange, onUnavailable, reloadDraft }) {
+  const properties = {
+    api, method: 'PATCH', conflictPath: path, onBusyChange, saved,
+    onFailure: error => { if (denied(error)) onUnavailable() },
+  }
   const { version } = content
 
   if (action === 'edit') return <SaveForm {...properties} path={path} label="Save draft"
-    payload={form => ({
-      version, ...readDraft(form), ...(manager && readDeadlines(form, content)),
-    })}>
+    payload={(form, latest) => readDraftChanges(form, content, manager, latest)}>
     <Field name="title" label="Title" value={content.title} required />
     <Field name="caption" label="Caption" value={content.caption} multiline />
     <div className="date-fields">
@@ -173,8 +202,7 @@ function ContentEditAction({ action, content, manager, api, path, saved, onBusyC
     return <p>Add at least one Drive media reference to the draft before submitting.</p>
   }
   if (action === 'versions') return <SaveForm {...properties} path={path + '/versions'} method="POST"
-    label="Submit saved draft" conflictFields={[...creativeFields, 'submittedVersionId']}
-    payload={() => ({ version })} />
+    label="Submit saved draft" reloadDraft={reloadDraft} payload={() => ({ version })} />
 
   if (action === 'publication' && manager) return <SaveForm {...properties} path={path + '/publication'}
     label="Save publication time" payload={form => {
@@ -186,18 +214,29 @@ function ContentEditAction({ action, content, manager, api, path, saved, onBusyC
   </SaveForm>
 }
 
-function ContentEditor({ api, manager, id, clientNames, changed }) {
+function ContentEditor({ api, manager, id, clientNames, onUnavailable }) {
   const path = '/content/' + segment(id)
   const query = useLoad(api, path)
   const content = query.data
   const [action, setAction] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  useEffect(() => {
+    if (denied(query.error)) onUnavailable()
+  }, [query.error, onUnavailable])
+  if (denied(query.error)) return null
+
+  function reload(message) {
+    setMessage(message)
+    setAction(null)
+    query.reload()
+  }
+
   return <section>
     <h3>{content?.title ?? 'Content details'}</h3>
     <LoadState query={query} />
-    {message && <p role="status">{message}</p>}
     {content && <>
+      {message && <p role="status">{message}</p>}
       <dl className="content-metadata">
         <div><dt>Client</dt><dd>{clientNames.get(content.clientId) ?? content.clientId}</dd></div>
         <div><dt>Stage</dt><dd>{stages[content.stage]}</dd></div>
@@ -216,29 +255,40 @@ function ContentEditor({ api, manager, id, clientNames, changed }) {
       </div>
       {action !== 'edit' && <CreativeDetails creative={content} />}
       {action && <ContentEditAction key={action} action={action} content={content} manager={manager}
-        api={api} path={path} onBusyChange={setBusy} saved={result => {
-          setMessage(result.submittedVersion ? 'Version submitted.' : 'Content updated.')
-          setAction(null)
-          query.reload()
-          changed()
-        }} />}
+        api={api} path={path} onBusyChange={setBusy} onUnavailable={onUnavailable}
+        reloadDraft={() => reload('Draft reloaded. Review the creative before confirming submission.')}
+        saved={result => reload(result.submittedVersion ? 'Version submitted.' : 'Content updated.')} />}
       <Versions key={content.submittedVersionId ?? ''} api={api} path={path}
-        submittedVersionId={content.submittedVersionId} />
+        submittedVersionId={content.submittedVersionId} onUnavailable={onUnavailable} />
     </>}
   </section>
 }
 
-export default function ContentBoard({ api, manager, id, select }) {
-  const list = useLoad(api, '/content', true)
+export default function ContentBoard({ api, manager, id, select, refresh }) {
+  const list = useLoad(api, '/content', true, refresh)
   const clients = useLoad(api, manager ? '/clients' : null, true)
+  const [unavailable, setUnavailable] = useState(false)
   const clientNames = new Map(clients.items.map(client => [client.id, client.name]))
+
+  function choose(nextId, options) {
+    setUnavailable(false)
+    select(nextId, options)
+  }
+
+  function closeUnavailable() {
+    setUnavailable(true)
+    select(null, { replace: true })
+    list.reload()
+  }
+
   return <section>
     <header className="row">
       <h2>Content board</h2>
-      {manager && <button type="button" onClick={() => select('')}>Create content</button>}
+      {manager && <button type="button" onClick={() => choose('')}>Create content</button>}
     </header>
+    {unavailable && id === null && <p role="alert">This content is unavailable to your account.</p>}
     <Board label="Content Kanban" columns={stages} groupBy="stage" records={list.items}
-      selected={id} select={select} renderCard={content => <>
+      selected={id} select={choose} renderCard={content => <>
         <span>{clientNames.get(content.clientId) ?? content.clientId}</span>
         <dl className="card-dates">
           <dt>Approval due</dt><dd><Timestamp value={content.approvalDueAt} /></dd>
@@ -247,12 +297,11 @@ export default function ContentBoard({ api, manager, id, select }) {
       </>} />
     {list.data && !list.items.length && <p>No content found.</p>}
     <LoadState query={list} />
-    {id !== null && <BoardDetail key={id} label="Content details" close={() => select(null)}>
-      {id ? <ContentEditor api={api} id={id} manager={manager} clientNames={clientNames} changed={list.reload} /> :
-        manager && <NewContent api={api} clients={clients} saved={record => {
-          list.reload()
-          select(record.id)
-        }} />}
+    {id !== null && <BoardDetail key={id} label="Content details" close={() => choose(null)}>
+      {id ? <ContentEditor api={api} id={id} manager={manager} clientNames={clientNames}
+        onUnavailable={closeUnavailable} /> :
+        manager && <NewContent api={api} clients={clients}
+          saved={record => choose(record.id, { replace: true })} />}
     </BoardDetail>}
   </section>
 }

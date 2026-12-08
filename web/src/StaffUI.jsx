@@ -1,55 +1,77 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 export const segment = encodeURIComponent
 
-export function useApi(getToken, agencyId, userId) {
-  const writes = useRef(new Map())
-  return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
-    let fingerprint, pending
-    if (method !== 'GET') {
-      fingerprint = JSON.stringify([agencyId, userId, method, path, body])
-      pending = writes.current.get(fingerprint)
-      if (pending?.conflict) throw pending.conflict
-      if (pending?.busy) throw new Error('This change is already being saved.')
-      pending ??= { key: crypto.randomUUID() }
-      pending.busy = true
-      writes.current.set(fingerprint, pending)
-    }
-    try {
-      const token = await getToken()
-      const response = await fetch('/api/staff' + path, {
-        method, signal, cache: 'no-store',
-        headers: {
-          Authorization: 'Bearer ' + token,
-          ...(pending && { 'Content-Type': 'application/json', 'Idempotency-Key': pending.key }),
-        },
-        body,
-      })
-      const data = await response.json().catch(error => {
-        if (response.ok) throw error
-        return {}
-      })
-      if (!response.ok) {
-        const code = data?.error?.code ?? data?.code ?? data?.error
-        const failure = new Error(
-          code === 'version_conflict' ? 'This record changed. Load the saved values to review them alongside your draft.' :
-          code === 'idempotency_conflict' ? 'This save key belongs to a different request. Check the saved record before submitting a changed draft.' :
-          response.status === 404 || response.status === 403 ? 'This record or action is unavailable to your account.' :
-          typeof code === 'string' ? code : 'Request failed (' + response.status + ').'
-        )
-        failure.code = code
-        if (pending && code === 'idempotency_conflict') pending.conflict = failure
-        throw failure
-      }
-      if (pending) writes.current.delete(fingerprint)
-      return data
-    } finally {
-      if (pending) pending.busy = false
-    }
-  }, [getToken, agencyId, userId])
+async function requestStaff(getToken, path, method, body, signal, key) {
+  const token = await getToken()
+  const response = await fetch('/api/staff' + path, {
+    method, signal, cache: 'no-store',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      ...(key && { 'Content-Type': 'application/json', 'Idempotency-Key': key }),
+    },
+    body,
+  })
+  const data = await response.json().catch(error => {
+    if (response.ok) throw error
+    return {}
+  })
+  if (response.ok) return data
+  const code = data?.error?.code ?? data?.code ?? data?.error
+  const failure = new Error(
+    response.status === 404 || response.status === 403 ? 'This record or action is unavailable to your account.' :
+    code === 'version_conflict' ? 'This record changed. Load the saved values to review them alongside your draft.' :
+    code === 'idempotency_conflict' ? 'This save key belongs to a different request. Check the saved record before submitting a changed draft.' :
+    typeof code === 'string' ? code : 'Request failed (' + response.status + ').'
+  )
+  failure.code = code
+  failure.status = response.status
+  throw failure
 }
 
-export function useLoad(api, path, paginate = false) {
+async function writeStorageKey(agencyId, userId, method, path, body) {
+  const input = new TextEncoder().encode(JSON.stringify([agencyId, userId, method, path, body]))
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+  return 'staff-write:' + Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function useApi(getToken, agencyId, userId, changed) {
+  const writes = useRef(new Map())
+  return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
+    if (method === 'GET') return requestStaff(getToken, path, method, body, signal)
+
+    const storageKey = await writeStorageKey(agencyId, userId, method, path, body)
+    let pending = writes.current.get(storageKey)
+    if (!pending) {
+      let key = crypto.randomUUID()
+      try {
+        key = sessionStorage.getItem(storageKey) || key
+        sessionStorage.setItem(storageKey, key)
+      } catch {
+        // Keep the key in memory when browser storage is unavailable.
+      }
+      pending = { key }
+      writes.current.set(storageKey, pending)
+    }
+    pending.request ??= requestStaff(getToken, path, method, body, signal, pending.key).finally(() => {
+      pending.request = null
+      changed?.(path)
+    })
+    const record = await pending.request
+    // A form that was closed during the write can retry with the same key.
+    return { record, acknowledge: () => {
+      if (writes.current.get(storageKey) !== pending) return
+      writes.current.delete(storageKey)
+      try {
+        sessionStorage.removeItem(storageKey)
+      } catch {
+        // The in-memory key has already been cleared.
+      }
+    } }
+  }, [getToken, agencyId, userId, changed])
+}
+
+export function useLoad(api, path, paginate = false, refresh = 0) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState({})
   const request = useRef(null)
@@ -58,24 +80,25 @@ export function useLoad(api, path, paginate = false) {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
-    setResult({ path, attempt, loading: true, items: previous, cursor })
+    setResult({ path, attempt, refresh, loading: true, items: previous, cursor })
     try {
       const url = cursor ? path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ cursor }) : path
       const data = await api(url, { signal: controller.signal })
       if (!controller.signal.aborted) {
-        setResult({ path, attempt, data, items: paginate ? [...previous, ...data.items] : [], cursor: data.nextCursor })
+        setResult({ path, attempt, refresh, data, items: paginate ? [...previous, ...data.items] : [], cursor: data.nextCursor })
       }
     } catch (error) {
-      if (!controller.signal.aborted) setResult({ path, attempt, error, items: previous, cursor })
+      if (!controller.signal.aborted) setResult({ path, attempt, refresh, error, items: previous, cursor })
     }
-  }, [api, path, paginate, attempt])
+  }, [api, path, paginate, attempt, refresh])
 
   useEffect(() => {
     if (path) load()
     return () => request.current?.abort()
   }, [path, load])
 
-  const current = result.path === path && result.attempt === attempt ? result : { loading: Boolean(path), items: [] }
+  const current = result.path === path && result.attempt === attempt && result.refresh === refresh
+    ? result : { loading: Boolean(path), items: [] }
   return {
     ...current,
     reload: () => setAttempt(value => value + 1),
@@ -95,7 +118,7 @@ export function LoadState({ query }) {
 }
 
 export function SaveForm({
-  api, path, method, payload, saved, conflictPath = path, conflictFields, label = 'Save', onBusyChange, children,
+  api, path, method, payload, saved, conflictPath = path, reloadDraft, label = 'Save', onBusyChange, onFailure, children,
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -104,7 +127,7 @@ export function SaveForm({
   const [loadError, setLoadError] = useState(null)
   const request = useRef(false)
   const mounted = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
@@ -114,15 +137,19 @@ export function SaveForm({
     if (request.current || (conflict && !latest)) return
     let draft
     try {
-      draft = payload(new FormData(event.currentTarget))
+      draft = payload(new FormData(event.currentTarget), latest)
       if (latest) draft.version = latest.version
       request.current = true
       setBusy(true)
       onBusyChange?.(true)
       setError(null)
-      const record = await api(path, { method, body: JSON.stringify(draft) })
-      if (mounted.current) saved(record)
+      const { record, acknowledge } = await api(path, { method, body: JSON.stringify(draft) })
+      if (mounted.current) {
+        saved(record)
+        acknowledge()
+      }
     } catch (failure) {
+      if (mounted.current) onFailure?.(failure)
       setError(failure)
       if (failure.code === 'version_conflict') {
         setConflict(draft)
@@ -148,6 +175,7 @@ export function SaveForm({
       setLatest(record)
       setError(null)
     } catch (failure) {
+      if (mounted.current) onFailure?.(failure)
       setLoadError(failure)
     } finally {
       request.current = false
@@ -157,7 +185,7 @@ export function SaveForm({
   }
 
   const savedFields = latest && Object.fromEntries(
-    (conflictFields ?? Object.keys(conflict).filter(field => field !== 'version')).map(field => [
+    Object.keys(conflict).filter(field => field !== 'version').map(field => [
       field, field === 'body' ? latest.currentRevision?.body ?? '' : latest[field] ?? null,
     ]),
   )
@@ -169,8 +197,12 @@ export function SaveForm({
         {busy ? 'Working…' : latest ? 'Apply draft to saved version' : label}
       </button>
     </fieldset>
-    {error && <p role="alert">{error.message}</p>}
-    {conflict && !latest && <button type="button" disabled={busy} onClick={loadLatest}>Load saved values</button>}
+    {error && <p role="alert">{conflict && reloadDraft
+      ? 'The saved draft changed. Reload it and review the current creative before confirming submission.'
+      : error.message}</p>}
+    {conflict && !latest && <button type="button" disabled={busy} onClick={reloadDraft ?? loadLatest}>
+      {reloadDraft ? 'Reload current draft' : 'Load saved values'}
+    </button>}
     {loadError && <p role="alert">{loadError.message}</p>}
     {latest && <section>
       <h4>Saved values (version {latest.version})</h4>
