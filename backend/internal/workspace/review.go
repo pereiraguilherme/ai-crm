@@ -64,12 +64,14 @@ type reviewDecision struct {
 }
 
 type reviewAccess struct {
-	origin    string
-	key       []byte
-	storage   *media.Storage
-	mu        sync.Mutex
-	total     int
-	perReview map[string]int
+	origin      string
+	key         []byte
+	storage     *media.Storage
+	reviewLimit int
+	totalLimit  int
+	mu          sync.Mutex
+	total       int
+	perReview   map[string]int
 }
 
 func NewReviewAccess() (*reviewAccess, error) {
@@ -91,7 +93,28 @@ func NewReviewAccess() (*reviewAccess, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &reviewAccess{origin: u.String(), key: key, storage: storage, perReview: map[string]int{}}, nil
+	reviewLimit, err := reviewStreamLimit("REVIEW_STREAMS_PER_LINK", 4)
+	if err != nil {
+		return nil, err
+	}
+	totalLimit, err := reviewStreamLimit("REVIEW_STREAMS_PER_INSTANCE", 8)
+	if err != nil {
+		return nil, err
+	}
+	return &reviewAccess{origin: u.String(), key: key, storage: storage,
+		reviewLimit: reviewLimit, totalLimit: totalLimit, perReview: map[string]int{}}, nil
+}
+
+func reviewStreamLimit(name string, fallback int) (int, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback, nil
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return limit, nil
 }
 
 func (a *reviewAccess) secret(id string) string {
@@ -334,7 +357,7 @@ func (s service) customerMedia(w http.ResponseWriter, r *http.Request, link revi
 func (a *reviewAccess) claimStream(id string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.total >= 8 || a.perReview[id] >= 4 {
+	if a.total >= a.totalLimit || a.perReview[id] >= a.reviewLimit {
 		return false
 	}
 	a.total++

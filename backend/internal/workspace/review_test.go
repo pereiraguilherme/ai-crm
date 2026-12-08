@@ -90,8 +90,8 @@ func TestReviewSessionScoping(t *testing.T) {
 }
 
 func TestReviewStreamLimits(t *testing.T) {
-	access := &reviewAccess{perReview: map[string]int{}}
-	for range 4 {
+	access := &reviewAccess{reviewLimit: 2, totalLimit: 4, perReview: map[string]int{}}
+	for range 2 {
 		if !access.claimStream("first") || !access.claimStream("second") {
 			t.Fatal("stream rejected below limit")
 		}
@@ -123,7 +123,7 @@ func TestCustomerMediaRange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := service{reviewAccess: &reviewAccess{storage: storage, perReview: map[string]int{}}}
+	s := service{reviewAccess: &reviewAccess{storage: storage, reviewLimit: 4, totalLimit: 8, perReview: map[string]int{}}}
 	link := review{ID: "link", Pieces: []reviewPiece{{ContentID: "piece",
 		Assets: []preparedAsset{{Key: "object", MIME: "video/mp4", Size: 5}},
 	}}}
