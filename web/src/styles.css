@@ -119,3 +119,50 @@ nav button[aria-pressed="false"], .records button, button.secondary { background
   main:has(.staff) { padding: 1rem; }
   .split { grid-template-columns: 1fr; gap: 1rem; }
 }
+
+.preview-queue .review-link-field { flex: 1 1 17rem; margin-bottom: 0; }
+.customer-review {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.review-heading { padding: 0 .2rem; margin-bottom: 1.25rem; }
+.review-heading h1 { margin-bottom: .35rem; }
+.review-heading p, .review-piece header p { margin: 0; color: #5c5570; }
+.review-piece {
+  display: grid;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: clamp(.8rem, 4vw, 1.5rem);
+  border: 1px solid #dedbe8;
+  border-radius: 1rem;
+  background: white;
+}
+.review-piece h2 { margin: 0 0 .2rem; font-size: 1.3rem; line-height: 1.25; }
+.review-media {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: .6rem;
+  background: #f5f4f8;
+  min-width: 0;
+}
+.review-media img, .review-media video {
+  display: block;
+  width: 100%;
+  aspect-ratio: var(--preview-ratio, auto);
+  max-height: min(70svh, 36rem);
+  object-fit: contain;
+}
+.review-media > div { padding: 1rem; }
+.review-carousel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.customer-review button { min-height: 2.75rem; }
+.review-caption, .review-decision p { margin: 0; }
+.review-decision { padding-top: .85rem; border-top: 1px solid #dedbe8; }
+.review-decision p { margin-top: .5rem; }
+@media (max-width: 30rem) {
+  body:has(.customer-review) { padding: 1rem .65rem; }
+  .review-decision .row > button { flex: 1 1 auto; }
+}

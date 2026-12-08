@@ -63,7 +63,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	workspace.Register(registerStaff, store, bindings)
+	reviewAccess, err := workspace.NewReviewAccess()
+	if err != nil {
+		log.Fatal(err)
+	}
+	workspace.Register(registerStaff, store, bindings, reviewAccess)
+	workspace.RegisterCustomerReviews(router, store, reviewAccess)
 	server := &http.Server{Addr: ":8080", Handler: router, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }

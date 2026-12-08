@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import ReviewSharing from './ReviewSharing.jsx'
 import { LoadState, Select, Timestamp, segment, useLoad } from './StaffUI.jsx'
 
 const pollInterval = 2000
@@ -44,7 +45,7 @@ function PreparationResult({ result, titles, clientName, pollError }) {
   </section>
 }
 
-export default function PreviewQueue({ api, clients, clientNames, refresh }) {
+export default function PreviewQueue({ api, clients, clientNames, refresh, onShared }) {
   const [clientId, setClientId] = useState('')
   const [selection, setSelection] = useState(new Map())
   const [job, setJob] = useState(null)
@@ -180,13 +181,15 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
     </form>
     {result && <PreparationResult result={result} titles={job.titles}
       clientName={clientNames.get(result.clientId) ?? result.clientId} pollError={pollError} />}
+    {clientId && <ReviewSharing key={clientId} api={api} clientId={clientId}
+      preparation={result?.clientId === clientId ? result : null} titles={job?.titles} onShared={onShared} />}
   </details>
 }
 
-export function StaffPreviewQueue({ api, visible, refresh }) {
+export function StaffPreviewQueue({ api, visible, refresh, onShared }) {
   const clients = useLoad(api, visible ? '/clients' : null, true)
   const clientNames = new Map(clients.items.map(client => [client.id, client.name]))
   return <div hidden={!visible}>
-    <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} />
+    <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} onShared={onShared} />
   </div>
 }

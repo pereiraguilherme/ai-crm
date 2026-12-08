@@ -348,7 +348,7 @@ export default function Staff({ membership, getToken }) {
         aria-pressed={view === name} onClick={() => { if (view !== name) navigate(name) }}>{views[name]}</button>)}
     </nav>
     {manager && <StaffPreviewQueue key={membership.agencyId + ':' + membership.userId} api={api}
-      visible={view === 'content'} refresh={contentRefresh} />}
+      visible={view === 'content'} refresh={contentRefresh} onShared={() => setContentRefresh(value => value + 1)} />}
     {view === 'clients' ? <Clients api={api} /> :
       view === 'audit' ? <Audit api={api} /> :
       view === 'content' ? <ContentBoard api={api} manager={manager} id={id} refresh={contentRefresh}
