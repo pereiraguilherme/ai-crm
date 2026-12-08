@@ -47,7 +47,11 @@ func list[T listItem](ctx context.Context, r *http.Request, c *mongo.Collection,
 		if _, err := bson.ObjectIDFromHex(cursor); err != nil {
 			return result, badInput
 		}
-		filter["_id"] = bson.M{"$lt": cursor}
+		if base, ok := filter["_id"].(bson.M); ok {
+			base["$lt"] = cursor
+		} else {
+			filter["_id"] = bson.M{"$lt": cursor}
+		}
 	}
 	rows, err := c.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: -1}}).SetLimit(int64(limit+1)))
 	if err != nil {
@@ -78,6 +82,7 @@ func Register(route func(string, func(http.ResponseWriter, *http.Request, actor)
 	route("GET /api/staff/clients/{clientId}/brief/revisions/{revisionId}", s.read(s.getRevision))
 	route("POST /api/staff/clients/{clientId}/brief/revisions", s.write(201, s.manageClient, s.saveBrief))
 	s.registerTasks(route)
+	s.registerContent(route)
 }
 
 func (s service) members(ctx context.Context, r *http.Request, a actor) (any, error) {
