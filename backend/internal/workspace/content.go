@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readconcern"
 )
 
 type mediaSource struct {
@@ -80,15 +83,17 @@ func (i draftInput) apply(c *content) error {
 		c.Media = *i.Media
 	}
 	if i.ApprovalDueAt != nil {
-		c.ApprovalDueAt = i.ApprovalDueAt.UTC().Truncate(time.Millisecond)
+		c.ApprovalDueAt = i.ApprovalDueAt.UTC()
 	}
 	if i.PublishingDueAt != nil {
-		c.PublishingDueAt = i.PublishingDueAt.UTC().Truncate(time.Millisecond)
+		c.PublishingDueAt = i.PublishingDueAt.UTC()
 	}
 	if c.Title == "" || c.ApprovalDueAt.IsZero() || c.PublishingDueAt.IsZero() ||
 		c.PublishingDueAt.Before(c.ApprovalDueAt) || !aspectRatioPattern.MatchString(c.AspectRatio) {
 		return badInput
 	}
+	c.ApprovalDueAt = c.ApprovalDueAt.Truncate(time.Millisecond)
+	c.PublishingDueAt = c.PublishingDueAt.Truncate(time.Millisecond)
 	switch c.Layout {
 	case "feed", "carousel", "reel", "story":
 	default:
@@ -103,14 +108,32 @@ func (i draftInput) apply(c *content) error {
 }
 
 func (s service) registerContent(route func(string, func(http.ResponseWriter, *http.Request, actor))) {
-	route("GET /api/staff/content", s.read(s.listContent))
-	route("GET /api/staff/content/{contentId}", s.read(s.contentDetails))
+	route("GET /api/staff/content", s.read(s.contentSnapshot(s.listContent)))
+	route("GET /api/staff/content/{contentId}", s.read(s.contentSnapshot(s.contentDetails)))
 	route("POST /api/staff/content", s.write(201, manager, s.createContent))
 	route("PATCH /api/staff/content/{contentId}", s.write(200, s.contentAccess, s.editContent, contentFieldPermission))
 	route("PATCH /api/staff/content/{contentId}/stage", s.write(200, s.contentAccess, s.moveContent))
-	route("GET /api/staff/content/{contentId}/versions", s.read(s.versions))
+	route("GET /api/staff/content/{contentId}/versions", s.read(s.contentSnapshot(s.versions)))
 	route("POST /api/staff/content/{contentId}/versions", s.write(201, s.contentAccess, s.submitContent))
 	route("PATCH /api/staff/content/{contentId}/publication", s.write(200, s.manageContent, s.recordPublication))
+}
+
+// Read assignments and their content from one snapshot. An in-flight read
+// authorized before reassignment should see only the records from that snapshot.
+func (s service) contentSnapshot(read action) action {
+	return func(ctx context.Context, r *http.Request, a actor) (any, error) {
+		if a.Role == "manager" {
+			return read(ctx, r, a)
+		}
+		session, err := s.store.StartSession()
+		if err != nil {
+			return nil, err
+		}
+		defer session.EndSession(ctx)
+		return session.WithTransaction(ctx, func(tx context.Context) (any, error) {
+			return read(tx, r, a)
+		}, options.Transaction().SetReadConcern(readconcern.Snapshot()))
+	}
 }
 
 func (s service) findContent(ctx context.Context, a actor, contentID string) (content, error) {
@@ -149,8 +172,8 @@ func (s service) listContent(ctx context.Context, r *http.Request, a actor) (any
 		if err := s.collection("tasks").Distinct(ctx, "contentIds", taskScope(a)).Decode(&allowed); err != nil {
 			return nil, err
 		}
-		if len(allowed) == 0 {
-			return page[content]{Items: []content{}}, nil
+		if allowed == nil {
+			allowed = []string{}
 		}
 		filter["_id"] = bson.M{"$in": allowed}
 	}
@@ -185,8 +208,18 @@ func (s service) createContent(ctx context.Context, _ *http.Request, a actor, fi
 }
 
 func contentFieldPermission(a actor, fields map[string]json.RawMessage) error {
-	if a.Role != "manager" && (fields["approvalDueAt"] != nil || fields["publishingDueAt"] != nil) {
-		return forbidden
+	if a.Role == "manager" {
+		return nil
+	}
+	for field := range fields {
+		switch field {
+		case "version", "title", "caption", "layout", "aspectRatio", "media":
+		default:
+			if strings.EqualFold(field, "approvalDueAt") || strings.EqualFold(field, "publishingDueAt") {
+				return forbidden
+			}
+			return badInput
+		}
 	}
 	return nil
 }
@@ -241,10 +274,26 @@ func (s service) editContent(ctx context.Context, r *http.Request, a actor, fiel
 	if err != nil {
 		return mutation{}, err
 	}
+	before := c
 	if err := input.apply(&c); err != nil {
 		return mutation{}, err
 	}
-	return s.saveContent(ctx, a, c, keys(fields))
+	changed := []string{}
+	for _, field := range []struct {
+		name         string
+		old, current any
+	}{
+		{"title", before.Title, c.Title}, {"caption", before.Caption, c.Caption},
+		{"layout", before.Layout, c.Layout}, {"aspectRatio", before.AspectRatio, c.AspectRatio},
+		{"media", before.Media, c.Media},
+		{"approvalDueAt", before.ApprovalDueAt, c.ApprovalDueAt},
+		{"publishingDueAt", before.PublishingDueAt, c.PublishingDueAt},
+	} {
+		if !reflect.DeepEqual(field.old, field.current) {
+			changed = append(changed, field.name)
+		}
+	}
+	return s.saveContent(ctx, a, c, changed)
 }
 
 func (s service) moveContent(ctx context.Context, r *http.Request, a actor, fields map[string]json.RawMessage) (mutation, error) {

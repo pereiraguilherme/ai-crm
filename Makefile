@@ -22,7 +22,10 @@ seed:
 
 test:
 	docker compose build api web
-	docker compose run --rm --no-deps web npm run build
+	docker compose run --rm --no-deps \
+		-e VITE_AUTH0_DOMAIN=tenant.example \
+		-e VITE_AUTH0_CLIENT_ID=build-test \
+		-e VITE_AUTH0_AUDIENCE=https://agency.example/api web npm run build
 
 integration-test:
 	docker compose run --build --rm backend-test

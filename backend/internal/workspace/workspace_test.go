@@ -192,6 +192,9 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 	request("POST", "/content", "worker", "contributor-create", input, 403)
 	request("POST", "/content", "manager", "missing-deadlines", `{"title":"Social post","clientId":"`+clientID+`"}`, 400)
 	request("POST", "/content", "manager", "reversed-deadlines", strings.Replace(input, "T12:00", "T10:00", 1), 400)
+	submillisecond := strings.ReplaceAll(input, "T11:00:00Z", "T11:00:00.0009Z")
+	submillisecond = strings.ReplaceAll(submillisecond, "T12:00:00Z", "T11:00:00.0001Z")
+	request("POST", "/content", "manager", "reversed-precision", submillisecond, 400)
 	piece := request("POST", "/content", "manager", "piece", input, 201)
 	contentID := piece["id"].(string)
 	piecePath := "/content/" + contentID
@@ -200,7 +203,11 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 	}
 	request("GET", piecePath, "other", "", "", 404)
 	request("GET", piecePath, "worker", "", "", 404)
-	request("POST", "/content", "manager", "private-piece", input, 201)
+	request("GET", "/content?limit=0", "worker", "", "", 400)
+	otherClient := request("POST", "/clients", "manager", "second-content-client", `{"name":"Other brand"}`, 201)
+	otherClientID := otherClient["id"].(string)
+	request("POST", "/tasks", "manager", "cross-client-link", `{"kind":"customer","title":"Invalid link","clientId":"`+otherClientID+`","assigneeId":"worker","contentIds":["`+contentID+`"]}`, 400)
+	request("POST", "/content", "manager", "private-piece", strings.Replace(input, "T12:00", "T11:00", 1), 201)
 	link := request("POST", "/tasks", "manager", "linked-task", `{"kind":"customer","title":"Produce post","clientId":"`+clientID+`","assigneeId":"worker","contentIds":["`+contentID+`"]}`, 201)
 	linkPath := "/tasks/" + link["id"].(string)
 	request("PATCH", linkPath, "worker", "relink", `{"version":1,"contentIds":[]}`, 403)
@@ -213,6 +220,7 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 		t.Fatalf("cursor bypassed content scope: %#v", scopedPage)
 	}
 	request("PATCH", piecePath, "worker", "deadline", `{"version":1,"approvalDueAt":"2027-01-10T11:00:00Z"}`, 403)
+	request("PATCH", piecePath, "worker", "deadline-capitalized", `{"version":1,"ApprovalDueAt":"2027-01-10T11:00:00Z"}`, 403)
 	request("PATCH", piecePath, "manager", "deadline-reverse", `{"version":1,"publishingDueAt":"2027-01-10T10:00:00Z"}`, 400)
 	request("PATCH", piecePath, "worker", "draft", `{"version":1,"caption":"First caption","media":[{"driveFileId":"file-a","driveVersion":"20","name":"a.png"}]}`, 200)
 	submission := request("POST", piecePath+"/versions", "worker", "submit", `{"version":2}`, 201)
@@ -235,6 +243,10 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 		t.Fatalf("unexpected publication outcome: %#v", recorded)
 	}
 	request("PATCH", linkPath, "manager", "unlink", `{"version":1,"contentIds":[]}`, 200)
+	contentAudit := request("GET", "/audit?recordType=content&recordId="+contentID, "manager", "", "", 200)
+	if len(contentAudit["items"].([]any)) != 5 {
+		t.Fatalf("expected a single audited entry for each successful content edit: %#v", contentAudit)
+	}
 	request("GET", piecePath, "worker", "", "", 404)
 	request("PATCH", piecePath+"/stage", "worker", "move", `{"version":4,"stage":"scheduled"}`, 404)
 }
