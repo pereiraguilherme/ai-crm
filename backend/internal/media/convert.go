@@ -141,6 +141,7 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 	}
 
 	var animated, hasAnimationHeader, hasImage bool
+	var canvasWidth, canvasHeight int
 	for offset := int64(len(riff)); offset < size; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -164,6 +165,7 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 			if !validDimensions(image.Config{Width: width, Height: height}) {
 				return errors.New("WebP canvas exceeds preview pixel budget")
 			}
+			canvasWidth, canvasHeight = width, height
 			animated = features[0]&0x02 != 0
 		case "VP8 ", "VP8L":
 			if animated || hasImage {
@@ -182,7 +184,17 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 			if !hasAnimationHeader || length < 16 {
 				return errors.New("invalid WebP animation frame")
 			}
-			if err := verifyWebPAnimationFrame(ctx, f, data+16, data+length); err != nil {
+			var frame [16]byte
+			if _, err := f.ReadAt(frame[:], data); err != nil {
+				return err
+			}
+			read24 := func(part []byte) int { return int(part[0]) | int(part[1])<<8 | int(part[2])<<16 }
+			x, y := 2*read24(frame[:3]), 2*read24(frame[3:6])
+			width, height := 1+read24(frame[6:9]), 1+read24(frame[9:12])
+			if x+width > canvasWidth || y+height > canvasHeight {
+				return errors.New("WebP animation frame lies outside its canvas")
+			}
+			if err := verifyWebPAnimationFrame(ctx, f, data+16, data+length, width, height); err != nil {
 				return err
 			}
 			hasImage = true
@@ -195,6 +207,10 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 	}
 	if !hasImage {
 		return errors.New("missing WebP image data")
+	}
+	if !animated {
+		_, err := webp.Decode(previewReader{ctx: ctx, Reader: io.NewSectionReader(f, 0, size)})
+		return err
 	}
 	return ctx.Err()
 }
@@ -216,15 +232,33 @@ func readWebPChunk(f *os.File, offset, end int64) (kind string, data, length, ne
 	return string(chunk[:4]), data, length, next, nil
 }
 
-func verifyWebPAnimationFrame(ctx context.Context, f *os.File, offset, end int64) error {
+func verifyWebPAnimationFrame(ctx context.Context, f *os.File, offset, end int64, width, height int) error {
 	kind, data, length, next, err := readWebPChunk(f, offset, end)
-	if err == nil && kind == "ALPH" {
-		kind, data, length, _, err = readWebPChunk(f, next, end)
-	}
 	if err != nil {
 		return err
 	}
-	if kind != "VP8 " && kind != "VP8L" {
+	if kind == "ALPH" {
+		imageKind, _, _, imageEnd, err := readWebPChunk(f, next, end)
+		if err != nil {
+			return err
+		}
+		if imageKind != "VP8 " || imageEnd != end {
+			return errors.New("invalid WebP animation alpha or image chunk")
+		}
+		var header [30]byte
+		copy(header[:4], "RIFF")
+		binary.LittleEndian.PutUint32(header[4:8], uint32(22+end-offset))
+		copy(header[8:16], "WEBPVP8X")
+		binary.LittleEndian.PutUint32(header[16:20], 10)
+		header[20] = 0x10
+		write24 := func(part []byte, value int) { part[0], part[1], part[2] = byte(value), byte(value>>8), byte(value>>16) }
+		write24(header[24:27], width-1)
+		write24(header[27:30], height-1)
+		r := previewReader{ctx: ctx, Reader: io.MultiReader(bytes.NewReader(header[:]), io.NewSectionReader(f, offset, end-offset))}
+		_, err = webp.Decode(r)
+		return err
+	}
+	if (kind != "VP8 " && kind != "VP8L") || next != end {
 		return errors.New("missing WebP animation image data")
 	}
 	return verifyWebPFrame(ctx, f, kind, data, length)

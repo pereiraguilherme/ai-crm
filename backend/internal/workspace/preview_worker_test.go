@@ -50,6 +50,9 @@ func (s previewTestStorage) Put(_ context.Context, key, _ string, body io.ReadSe
 }
 
 func (s previewTestStorage) Delete(_ context.Context, key string) error {
+	if key == "retry-delete" {
+		return io.ErrClosedPipe
+	}
 	delete(s, key)
 	return nil
 }
@@ -121,7 +124,13 @@ func TestPreviewWorkerLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.Collection("preview_objects").InsertOne(ctx, bson.M{"_id": "retry-delete", "preparationId": "old", "orphaned": true}); err != nil {
+		t.Fatal(err)
+	}
 	step(true)
+	if err := db.Collection("preview_objects").FindOne(ctx, bson.M{"_id": "retry-delete", "cleanupAfter": bson.M{"$gt": now}}).Err(); err != nil {
+		t.Fatalf("failed orphan cleanup did not get a retry time: %v", err)
+	}
 	got := load()
 	if got.Status != "partial" || got.ExpiresAt == nil || !got.ExpiresAt.After(now.Add(14*time.Minute)) ||
 		got.Pieces[0].Status != "ready" || len(got.Pieces[0].Assets) != 1 || got.Pieces[1].ErrorCode != "file_size_limit" || got.Pieces[1].FailedSourceIndex != 1 {
@@ -155,7 +164,6 @@ func TestPreviewWorkerLifecycle(t *testing.T) {
 	if _, exists := storage["late"]; exists {
 		t.Fatal("late object survived orphan cleanup")
 	}
-	step(true)
 	if err := w.finish(ctx, old, bson.M{"status": "stale_attempt"}); err == nil {
 		t.Fatal("stale worker updated a recovered preparation")
 	}

@@ -62,18 +62,8 @@ func RunPreviewWorker(ctx context.Context, store *identity.Store, drive *media.D
 }
 
 func (w previewWorker) next(ctx context.Context) (bool, error) {
-	var orphan struct {
-		Key string `bson:"_id"`
-	}
-	err := w.collection("preview_objects").FindOne(ctx, bson.M{"orphaned": true}).Decode(&orphan)
-	if err == nil {
-		if err := w.storage.Delete(ctx, orphan.Key); err != nil {
-			return false, err
-		}
-		_, err := w.collection("preview_objects").DeleteOne(ctx, bson.M{"_id": orphan.Key, "orphaned": true})
-		return true, err
-	}
-	if !errors.Is(err, mongo.ErrNoDocuments) {
+	swept, err := w.sweepOrphan(ctx)
+	if err != nil {
 		return false, err
 	}
 
@@ -101,12 +91,39 @@ func (w previewWorker) next(ctx context.Context) (bool, error) {
 		},
 	}, true)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
+		return swept, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	return true, w.withLease(ctx, p, w.prepare)
+}
+
+func (w previewWorker) sweepOrphan(ctx context.Context) (bool, error) {
+	var orphan struct {
+		Key string `bson:"_id"`
+	}
+	filter := bson.M{"orphaned": true, "$or": bson.A{
+		bson.M{"cleanupAfter": bson.M{"$exists": false}},
+		bson.M{"cleanupAfter": bson.M{"$lte": time.Now().UTC()}},
+	}}
+	err := w.collection("preview_objects").FindOne(ctx, filter).Decode(&orphan)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	filter = bson.M{"_id": orphan.Key, "orphaned": true}
+	deleteCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := w.storage.Delete(deleteCtx, orphan.Key); err != nil {
+		_, err = w.collection("preview_objects").UpdateOne(ctx, filter,
+			bson.M{"$set": bson.M{"cleanupAfter": time.Now().UTC().Add(time.Minute)}})
+		return false, err
+	}
+	_, err = w.collection("preview_objects").DeleteOne(ctx, filter)
+	return true, err
 }
 
 func (w previewWorker) claim(ctx context.Context, status string, filter bson.M, count bool) (preparation, error) {
