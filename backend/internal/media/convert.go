@@ -1,0 +1,299 @@
+package media
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"math"
+	"mime"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type PreviewFile struct {
+	Path string
+	MIME string
+	Size int64
+}
+
+// MakePreview returns a validated source image or writes a browser-playable MP4
+// to outputPath. maxBytes applies to the returned file.
+func MakePreview(ctx context.Context, sourcePath, outputPath, mimeType string, maxBytes int64) (PreviewFile, error) {
+	if err := ctx.Err(); err != nil {
+		return PreviewFile{}, err
+	}
+	if maxBytes <= 0 {
+		return PreviewFile{}, errors.New("preview byte limit must be positive")
+	}
+	mediaType, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return PreviewFile{}, fmt.Errorf("invalid preview MIME type: %w", err)
+	}
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/webp", "video/mp4", "video/quicktime":
+	default:
+		return PreviewFile{}, fmt.Errorf("unsupported preview MIME type %q", mediaType)
+	}
+
+	source, err := os.Stat(sourcePath)
+	if err != nil {
+		return PreviewFile{}, fmt.Errorf("stat preview source: %w", err)
+	}
+	if !source.Mode().IsRegular() || source.Size() == 0 {
+		return PreviewFile{}, errors.New("preview source must be a nonempty regular file")
+	}
+	if mediaType == "video/mp4" || mediaType == "video/quicktime" {
+		return convertVideo(ctx, sourcePath, outputPath, source, maxBytes)
+	}
+	if source.Size() > maxBytes {
+		return PreviewFile{}, fmt.Errorf("preview exceeds %d byte limit", maxBytes)
+	}
+	if err := verifyImage(ctx, sourcePath, mediaType, source.Size()); err != nil {
+		return PreviewFile{}, fmt.Errorf("invalid %s preview source: %w", mediaType, err)
+	}
+	return PreviewFile{Path: sourcePath, MIME: mediaType, Size: source.Size()}, nil
+}
+
+type previewReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r previewReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
+func verifyImage(ctx context.Context, path, mediaType string, size int64) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r := previewReader{ctx: ctx, Reader: f}
+	var trailer string
+	switch mediaType {
+	case "image/jpeg":
+		_, err = jpeg.DecodeConfig(r)
+		trailer = "\xff\xd9"
+	case "image/png":
+		_, err = png.DecodeConfig(r)
+		trailer = "\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+	case "image/webp":
+		return verifyWebP(ctx, f, size)
+	}
+	if err != nil {
+		return err
+	}
+	// The config decoders may succeed before the pixel payload has been read.
+	var tail [12]byte
+	n := len(trailer)
+	if size < int64(n) {
+		return io.ErrUnexpectedEOF
+	}
+	if _, err := f.ReadAt(tail[:n], size-int64(n)); err != nil {
+		return err
+	}
+	if string(tail[:n]) != trailer {
+		return errors.New("missing image end marker")
+	}
+	return ctx.Err()
+}
+
+func verifyWebP(ctx context.Context, f *os.File, size int64) error {
+	var riff [12]byte
+	if _, err := f.ReadAt(riff[:], 0); err != nil {
+		return err
+	}
+	if string(riff[:4]) != "RIFF" || string(riff[8:]) != "WEBP" ||
+		int64(binary.LittleEndian.Uint32(riff[4:8]))+8 != size {
+		return errors.New("invalid WebP RIFF header or length")
+	}
+
+	var animated, hasAnimationHeader, hasImage bool
+	for offset := int64(len(riff)); offset < size; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		kind, data, length, next, err := readWebPChunk(f, offset, size)
+		if err != nil {
+			return err
+		}
+		first := offset == int64(len(riff))
+		switch kind {
+		case "VP8X":
+			var features [10]byte
+			if !first || length != int64(len(features)) {
+				return errors.New("invalid WebP extended header")
+			}
+			if _, err := f.ReadAt(features[:], data); err != nil {
+				return err
+			}
+			animated = features[0]&0x02 != 0
+		case "VP8 ", "VP8L":
+			if animated || hasImage {
+				return errors.New("unexpected WebP image chunk")
+			}
+			if err := verifyWebPFrame(f, kind, data, length); err != nil {
+				return err
+			}
+			hasImage = true
+		case "ANIM":
+			if !animated || hasAnimationHeader || length != 6 {
+				return errors.New("invalid WebP animation header")
+			}
+			hasAnimationHeader = true
+		case "ANMF":
+			if !hasAnimationHeader || length < 16 {
+				return errors.New("invalid WebP animation frame")
+			}
+			if err := verifyWebPAnimationFrame(f, data+16, data+length); err != nil {
+				return err
+			}
+			hasImage = true
+		default:
+			if first {
+				return errors.New("missing WebP image header")
+			}
+		}
+		offset = next
+	}
+	if !hasImage {
+		return errors.New("missing WebP image data")
+	}
+	return ctx.Err()
+}
+
+func readWebPChunk(f *os.File, offset, end int64) (kind string, data, length, next int64, err error) {
+	var chunk [8]byte
+	if end-offset < int64(len(chunk)) {
+		return "", 0, 0, 0, io.ErrUnexpectedEOF
+	}
+	if _, err := f.ReadAt(chunk[:], offset); err != nil {
+		return "", 0, 0, 0, err
+	}
+	data = offset + int64(len(chunk))
+	length = int64(binary.LittleEndian.Uint32(chunk[4:]))
+	next = data + length + length%2
+	if next > end {
+		return "", 0, 0, 0, io.ErrUnexpectedEOF
+	}
+	return string(chunk[:4]), data, length, next, nil
+}
+
+func verifyWebPAnimationFrame(f *os.File, offset, end int64) error {
+	kind, data, length, next, err := readWebPChunk(f, offset, end)
+	if err == nil && kind == "ALPH" {
+		kind, data, length, _, err = readWebPChunk(f, next, end)
+	}
+	if err != nil {
+		return err
+	}
+	if kind != "VP8 " && kind != "VP8L" {
+		return errors.New("missing WebP animation image data")
+	}
+	return verifyWebPFrame(f, kind, data, length)
+}
+
+func verifyWebPFrame(f *os.File, kind string, offset, size int64) error {
+	var header [10]byte
+	n := len(header)
+	if kind == "VP8L" {
+		n = 5
+	}
+	if size <= int64(n) {
+		return io.ErrUnexpectedEOF
+	}
+	if _, err := f.ReadAt(header[:n], offset); err != nil {
+		return err
+	}
+	if kind == "VP8L" {
+		if header[0] != 0x2f || header[4]>>5 != 0 {
+			return errors.New("invalid lossless WebP frame header")
+		}
+	} else if header[0]&1 != 0 || string(header[3:6]) != "\x9d\x01\x2a" ||
+		binary.LittleEndian.Uint16(header[6:8])&0x3fff == 0 ||
+		binary.LittleEndian.Uint16(header[8:10])&0x3fff == 0 {
+		return errors.New("invalid lossy WebP frame header")
+	}
+	return nil
+}
+
+func convertVideo(ctx context.Context, sourcePath, outputPath string, source os.FileInfo, maxBytes int64) (PreviewFile, error) {
+	if outputPath == "" {
+		return PreviewFile{}, errors.New("video preview requires an output path")
+	}
+	input, err := filepath.Abs(sourcePath)
+	if err != nil {
+		return PreviewFile{}, err
+	}
+	output, err := filepath.Abs(outputPath)
+	if err != nil {
+		return PreviewFile{}, err
+	}
+	if existing, err := os.Stat(output); err == nil && os.SameFile(source, existing) {
+		return PreviewFile{}, errors.New("video preview output would replace the source")
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(output), ".preview-*.mp4")
+	if err != nil {
+		return PreviewFile{}, fmt.Errorf("create preview staging file: %w", err)
+	}
+	staged := f.Name()
+	defer os.Remove(staged)
+	if err := f.Close(); err != nil {
+		return PreviewFile{}, err
+	}
+
+	// FFmpeg can finish successfully after reaching -fs. Set its cutoff one
+	// byte over budget, so that reaching it always fails the final size check.
+	// The flat MP4 muxer appends packet data and faststart adds the index.
+	cutoff := maxBytes
+	if cutoff < math.MaxInt64 {
+		cutoff++
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+		"-xerror", "-abort_on", "empty_output+empty_output_stream",
+		"-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
+		"-err_detect", "explode", "-i", input,
+		"-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+		"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-fps_mode", "passthrough",
+		"-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+		"-movflags", "+faststart", "-f", "mp4", "-fs", strconv.FormatInt(cutoff, 10), staged,
+	)
+	log, runErr := cmd.CombinedOutput()
+	if err := ctx.Err(); err != nil {
+		return PreviewFile{}, err
+	}
+	info, statErr := os.Stat(staged)
+	if statErr == nil && info.Size() > maxBytes {
+		return PreviewFile{}, fmt.Errorf("preview exceeds %d byte limit", maxBytes)
+	}
+	if runErr != nil {
+		if detail := strings.TrimSpace(string(log)); detail != "" {
+			return PreviewFile{}, fmt.Errorf("convert preview with ffmpeg: %w (%s)", runErr, detail)
+		}
+		return PreviewFile{}, fmt.Errorf("convert preview with ffmpeg: %w", runErr)
+	}
+	if statErr != nil {
+		return PreviewFile{}, fmt.Errorf("stat converted preview: %w", statErr)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return PreviewFile{}, errors.New("ffmpeg produced no video preview")
+	}
+	if err := os.Rename(staged, output); err != nil {
+		return PreviewFile{}, fmt.Errorf("publish video preview: %w", err)
+	}
+	return PreviewFile{Path: outputPath, MIME: "video/mp4", Size: info.Size()}, nil
+}

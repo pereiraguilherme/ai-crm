@@ -21,7 +21,10 @@ import (
 
 type actor = identity.Membership
 
-type service struct{ store *identity.Store }
+type service struct {
+	store         *identity.Store
+	driveBindings map[string]string
+}
 
 type problem struct {
 	status int
@@ -65,6 +68,9 @@ func EnsureIndexes(ctx context.Context, db *mongo.Database) error {
 		{"tasks", bson.D{{Key: "agencyId", Value: 1}, {Key: "assigneeId", Value: 1}, {Key: "clientId", Value: 1}}, false},
 		{"tasks", bson.D{{Key: "agencyId", Value: 1}, {Key: "assigneeId", Value: 1}, {Key: "contentIds", Value: 1}}, false},
 		{"content", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}}, false},
+		{"preparations", bson.D{{Key: "status", Value: 1}, {Key: "availableAt", Value: 1}, {Key: "leaseUntil", Value: 1}}, false},
+		{"preparations", bson.D{{Key: "status", Value: 1}, {Key: "expiresAt", Value: 1}, {Key: "retainedUntil", Value: 1}}, false},
+		{"preview_objects", bson.D{{Key: "preparationId", Value: 1}}, false},
 		{"content_versions", bson.D{{Key: "agencyId", Value: 1}, {Key: "contentId", Value: 1}}, false},
 		{"task_comments", bson.D{{Key: "agencyId", Value: 1}, {Key: "taskId", Value: 1}}, false},
 		{"audit", bson.D{{Key: "agencyId", Value: 1}, {Key: "recordType", Value: 1}, {Key: "recordId", Value: 1}}, false},

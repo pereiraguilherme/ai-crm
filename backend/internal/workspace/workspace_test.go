@@ -54,7 +54,7 @@ func TestWorkspaceJourneys(t *testing.T) {
 		routes.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			operation(w, r.WithContext(ctx), actors[r.Header.Get("Test-Actor")])
 		})
-	}, &identity.Store{Client: conn, Database: db})
+	}, &identity.Store{Client: conn, Database: db}, map[string]string{"agency": "drive-a"})
 	request := func(method, path, user, key, payload string, want int) map[string]any {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/staff"+path, strings.NewReader(payload))
@@ -227,6 +227,19 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 	if submission["content"].(map[string]any)["submittedVersionId"] == "" {
 		t.Fatal("submission did not update the content's current version")
 	}
+	submittedID := submission["submittedVersion"].(map[string]any)["id"].(string)
+	prepareBody := `{"versionIds":["` + submittedID + `"]}`
+	request("POST", "/preparations", "worker", "prepare-denied", prepareBody, 403)
+	request("POST", "/preparations", "manager", "duplicate-piece", `{"versionIds":["`+submittedID+`","`+submittedID+`"]}`, 400)
+	prep := request("POST", "/preparations", "manager", "prepare", prepareBody, 201)
+	if prep["status"] != "queued" || prep["clientId"] != clientID ||
+		request("POST", "/preparations", "manager", "prepare", prepareBody, 201)["id"] != prep["id"] {
+		t.Fatalf("unexpected preview preparation: %#v", prep)
+	}
+	prepPath := "/preparations/" + prep["id"].(string)
+	request("GET", prepPath, "worker", "", "", 403)
+	request("GET", prepPath, "other", "", "", 404)
+	request("GET", prepPath, "manager", "", "", 200)
 	request("PATCH", piecePath, "worker", "draft-again", `{"version":3,"caption":"Second caption"}`, 200)
 	versions := request("GET", piecePath+"/versions", "worker", "", "", 200)["items"].([]any)
 	if len(versions) != 1 {
