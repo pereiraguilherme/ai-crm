@@ -23,12 +23,14 @@ type preparedAsset struct {
 }
 
 type preparedPiece struct {
-	ContentID   string          `bson:"contentId" json:"contentId"`
-	VersionID   string          `bson:"versionId" json:"versionId"`
-	Status      string          `bson:"status" json:"status"`
-	ErrorCode   string          `bson:"errorCode,omitempty" json:"errorCode,omitempty"`
-	SourceBytes int64           `bson:"sourceBytes,omitempty" json:"sourceBytes,omitempty"`
-	Assets      []preparedAsset `bson:"assets,omitempty" json:"assets,omitempty"`
+	FailedSourceIndex int             `bson:"failedSourceIndex,omitempty" json:"failedSourceIndex,omitempty"`
+	FailedSourceName  string          `bson:"failedSourceName,omitempty" json:"failedSourceName,omitempty"`
+	ContentID         string          `bson:"contentId" json:"contentId"`
+	VersionID         string          `bson:"versionId" json:"versionId"`
+	Status            string          `bson:"status" json:"status"`
+	ErrorCode         string          `bson:"errorCode,omitempty" json:"errorCode,omitempty"`
+	SourceBytes       int64           `bson:"sourceBytes,omitempty" json:"sourceBytes,omitempty"`
+	Assets            []preparedAsset `bson:"assets,omitempty" json:"assets,omitempty"`
 }
 
 type preparation struct {

@@ -82,7 +82,10 @@ func EnsureIndexes(ctx context.Context, db *mongo.Database) error {
 			return fmt.Errorf("initialize %s index: %w", entry.name, err)
 		}
 	}
-	return nil
+	_, err := db.Collection("preview_objects").Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "orphaned", Value: 1}}, Options: options.Index().SetSparse(true),
+	})
+	return err
 }
 
 func (s service) collection(name string) *mongo.Collection {

@@ -1,10 +1,12 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -15,6 +17,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/image/webp"
 )
 
 type PreviewFile struct {
@@ -82,12 +86,16 @@ func verifyImage(ctx context.Context, path, mediaType string, size int64) error 
 
 	r := previewReader{ctx: ctx, Reader: f}
 	var trailer string
+	var config image.Config
+	var decode func(io.Reader) (image.Image, error)
 	switch mediaType {
 	case "image/jpeg":
-		_, err = jpeg.DecodeConfig(r)
+		config, err = jpeg.DecodeConfig(r)
+		decode = jpeg.Decode
 		trailer = "\xff\xd9"
 	case "image/png":
-		_, err = png.DecodeConfig(r)
+		config, err = png.DecodeConfig(r)
+		decode = png.Decode
 		trailer = "\x00\x00\x00\x00IEND\xae\x42\x60\x82"
 	case "image/webp":
 		return verifyWebP(ctx, f, size)
@@ -107,7 +115,19 @@ func verifyImage(ctx context.Context, path, mediaType string, size int64) error 
 	if string(tail[:n]) != trailer {
 		return errors.New("missing image end marker")
 	}
-	return ctx.Err()
+	if !validDimensions(config) {
+		return errors.New("image exceeds preview pixel budget")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err = decode(r)
+	return err
+}
+
+func validDimensions(config image.Config) bool {
+	const maxPixels = 40_000_000
+	return config.Width > 0 && config.Height > 0 && config.Width <= maxPixels/config.Height
 }
 
 func verifyWebP(ctx context.Context, f *os.File, size int64) error {
@@ -139,12 +159,17 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 			if _, err := f.ReadAt(features[:], data); err != nil {
 				return err
 			}
+			width := 1 + int(features[4]) + int(features[5])<<8 + int(features[6])<<16
+			height := 1 + int(features[7]) + int(features[8])<<8 + int(features[9])<<16
+			if !validDimensions(image.Config{Width: width, Height: height}) {
+				return errors.New("WebP canvas exceeds preview pixel budget")
+			}
 			animated = features[0]&0x02 != 0
 		case "VP8 ", "VP8L":
 			if animated || hasImage {
 				return errors.New("unexpected WebP image chunk")
 			}
-			if err := verifyWebPFrame(f, kind, data, length); err != nil {
+			if err := verifyWebPFrame(ctx, f, kind, data, length); err != nil {
 				return err
 			}
 			hasImage = true
@@ -157,7 +182,7 @@ func verifyWebP(ctx context.Context, f *os.File, size int64) error {
 			if !hasAnimationHeader || length < 16 {
 				return errors.New("invalid WebP animation frame")
 			}
-			if err := verifyWebPAnimationFrame(f, data+16, data+length); err != nil {
+			if err := verifyWebPAnimationFrame(ctx, f, data+16, data+length); err != nil {
 				return err
 			}
 			hasImage = true
@@ -191,7 +216,7 @@ func readWebPChunk(f *os.File, offset, end int64) (kind string, data, length, ne
 	return string(chunk[:4]), data, length, next, nil
 }
 
-func verifyWebPAnimationFrame(f *os.File, offset, end int64) error {
+func verifyWebPAnimationFrame(ctx context.Context, f *os.File, offset, end int64) error {
 	kind, data, length, next, err := readWebPChunk(f, offset, end)
 	if err == nil && kind == "ALPH" {
 		kind, data, length, _, err = readWebPChunk(f, next, end)
@@ -202,31 +227,28 @@ func verifyWebPAnimationFrame(f *os.File, offset, end int64) error {
 	if kind != "VP8 " && kind != "VP8L" {
 		return errors.New("missing WebP animation image data")
 	}
-	return verifyWebPFrame(f, kind, data, length)
+	return verifyWebPFrame(ctx, f, kind, data, length)
 }
 
-func verifyWebPFrame(f *os.File, kind string, offset, size int64) error {
-	var header [10]byte
-	n := len(header)
-	if kind == "VP8L" {
-		n = 5
+func verifyWebPFrame(ctx context.Context, f *os.File, kind string, offset, size int64) error {
+	var header [20]byte
+	copy(header[:4], "RIFF")
+	copy(header[8:12], "WEBP")
+	copy(header[12:16], kind)
+	binary.LittleEndian.PutUint32(header[4:8], uint32(12+size+size%2))
+	binary.LittleEndian.PutUint32(header[16:20], uint32(size))
+	frame := func() io.Reader {
+		return previewReader{ctx: ctx, Reader: io.MultiReader(bytes.NewReader(header[:]), io.NewSectionReader(f, offset, size), bytes.NewReader(make([]byte, size%2)))}
 	}
-	if size <= int64(n) {
-		return io.ErrUnexpectedEOF
-	}
-	if _, err := f.ReadAt(header[:n], offset); err != nil {
+	config, err := webp.DecodeConfig(frame())
+	if err != nil {
 		return err
 	}
-	if kind == "VP8L" {
-		if header[0] != 0x2f || header[4]>>5 != 0 {
-			return errors.New("invalid lossless WebP frame header")
-		}
-	} else if header[0]&1 != 0 || string(header[3:6]) != "\x9d\x01\x2a" ||
-		binary.LittleEndian.Uint16(header[6:8])&0x3fff == 0 ||
-		binary.LittleEndian.Uint16(header[8:10])&0x3fff == 0 {
-		return errors.New("invalid lossy WebP frame header")
+	if !validDimensions(config) {
+		return errors.New("WebP frame exceeds preview pixel budget")
 	}
-	return nil
+	_, err = webp.Decode(frame())
+	return err
 }
 
 func convertVideo(ctx context.Context, sourcePath, outputPath string, source os.FileInfo, maxBytes int64) (PreviewFile, error) {

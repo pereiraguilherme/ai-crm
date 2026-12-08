@@ -62,6 +62,21 @@ func RunPreviewWorker(ctx context.Context, store *identity.Store, drive *media.D
 }
 
 func (w previewWorker) next(ctx context.Context) (bool, error) {
+	var orphan struct {
+		Key string `bson:"_id"`
+	}
+	err := w.collection("preview_objects").FindOne(ctx, bson.M{"orphaned": true}).Decode(&orphan)
+	if err == nil {
+		if err := w.storage.Delete(ctx, orphan.Key); err != nil {
+			return false, err
+		}
+		_, err := w.collection("preview_objects").DeleteOne(ctx, bson.M{"_id": orphan.Key, "orphaned": true})
+		return true, err
+	}
+	if !errors.Is(err, mongo.ErrNoDocuments) {
+		return false, err
+	}
+
 	now := time.Now().UTC()
 	// Clean expired copies before taking another conversion job.
 	p, err := w.claim(ctx, "cleaning", bson.M{
@@ -192,6 +207,7 @@ func (w previewWorker) prepare(ctx context.Context, p preparation) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		remaining -= prepared.SourceBytes
 		if err != nil {
 			var known *media.Error
 			if errors.As(err, &known) {
@@ -205,7 +221,6 @@ func (w previewWorker) prepare(ctx context.Context, p preparation) error {
 			prepared.Assets = nil
 		} else {
 			ready++
-			remaining -= prepared.SourceBytes
 			prepared.Status = "ready"
 		}
 		p.Pieces[i] = prepared
@@ -247,6 +262,7 @@ func (w previewWorker) preparePiece(ctx context.Context, p preparation, piece pr
 	}
 	defer os.RemoveAll(dir)
 	for i, source := range version.Creative.Media {
+		piece.FailedSourceIndex, piece.FailedSourceName = i+1, source.Name
 		limit := min(previewMaxFile, remaining-piece.SourceBytes)
 		if limit < 1 {
 			return piece, &media.Error{Code: "review_size_limit"}
@@ -267,12 +283,13 @@ func (w previewWorker) preparePiece(ctx context.Context, p preparation, piece pr
 			return piece, &media.Error{Code: "review_size_limit"}
 		}
 		asset, bytes, err := w.prepareAsset(ctx, p, piece, dir, file, limit, i)
+		piece.SourceBytes += bytes
 		if err != nil {
 			return piece, err
 		}
-		piece.SourceBytes += bytes
 		piece.Assets = append(piece.Assets, asset)
 	}
+	piece.FailedSourceIndex, piece.FailedSourceName = 0, ""
 	return piece, nil
 }
 
@@ -294,33 +311,45 @@ func (w previewWorker) prepareAsset(ctx context.Context, p preparation, piece pr
 			if limit < previewMaxFile {
 				code = "review_size_limit"
 			}
-			return preparedAsset{}, 0, &media.Error{Code: code}
+			return preparedAsset{}, bytes, &media.Error{Code: code}
 		}
-		return preparedAsset{}, 0, downloadErr
+		return preparedAsset{}, bytes, downloadErr
 	}
 	if closeErr != nil {
-		return preparedAsset{}, 0, closeErr
+		return preparedAsset{}, bytes, closeErr
 	}
 	preview, err := media.MakePreview(ctx, source, target, metadata.MIME, previewMaxFile)
 	if err != nil {
-		return preparedAsset{}, 0, &media.Error{Code: "preview_conversion_failed"}
+		return preparedAsset{}, bytes, &media.Error{Code: "preview_conversion_failed"}
 	}
 	prefix := fmt.Sprintf("previews/%s/%s/%s/%s/%d", p.AgencyID, p.ID, p.LeaseID, piece.VersionID, i)
 	if preview.Path != source {
 		if err := w.upload(ctx, p, prefix+"/source", source, metadata.MIME, bytes); err != nil {
-			return preparedAsset{}, 0, err
+			return preparedAsset{}, bytes, err
 		}
 	}
 	key := prefix + "/playable"
 	if err := w.upload(ctx, p, key, preview.Path, preview.MIME, preview.Size); err != nil {
-		return preparedAsset{}, 0, err
+		return preparedAsset{}, bytes, err
 	}
 	return preparedAsset{key, preview.MIME, preview.Size}, bytes, nil
 }
 
 func (w previewWorker) upload(ctx context.Context, p preparation, key, path, mime string, size int64) error {
-	// Register the object before upload so cleanup finds it after a crash.
-	_, err := w.collection("preview_objects").InsertOne(ctx, bson.M{"_id": key, "preparationId": p.ID})
+	// Touch the lease in the same transaction as the tracking row so expiry
+	// and cleanup cannot race with registration of a new upload.
+	_, err := w.transact(ctx, func(tx context.Context) ([]byte, error) {
+		result, err := w.collection("preparations").UpdateOne(tx, leaseFilter(p),
+			bson.M{"$inc": bson.M{"uploadRegistrations": 1}})
+		if err != nil {
+			return nil, err
+		}
+		if result.MatchedCount != 1 {
+			return nil, errors.New("preview lease is no longer active")
+		}
+		_, err = w.collection("preview_objects").InsertOne(tx, bson.M{"_id": key, "preparationId": p.ID})
+		return nil, err
+	})
 	if err != nil {
 		return err
 	}
@@ -329,5 +358,16 @@ func (w previewWorker) upload(ctx context.Context, p preparation, key, path, mim
 		return err
 	}
 	defer file.Close()
-	return w.storage.Put(ctx, key, mime, file, size)
+	putErr := w.storage.Put(ctx, key, mime, file, size)
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := w.collection("preparations").FindOne(check, leaseFilter(p)).Err(); err != nil {
+		// Queue deletion independently of the preparation, which may already
+		// have been cleaned while an upload was in flight.
+		_, trackErr := w.collection("preview_objects").UpdateByID(check, key,
+			bson.M{"$set": bson.M{"preparationId": p.ID, "orphaned": true}},
+			options.UpdateOne().SetUpsert(true))
+		return errors.Join(err, putErr, trackErr)
+	}
+	return putErr
 }

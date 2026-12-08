@@ -315,3 +315,23 @@ func checkNoStagingFiles(t *testing.T, dir string) {
 		t.Fatalf("left staging files %v, glob error = %v", staged, err)
 	}
 }
+
+func TestMakePreviewRejectsCorruptPNGBody(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	data := encoded.Bytes()
+	chunk := bytes.Index(data, []byte("IDAT"))
+	if chunk < 0 {
+		t.Fatal("missing PNG pixel chunk")
+	}
+	data[chunk+4] ^= 0xff
+	file := filepath.Join(t.TempDir(), "image.png")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MakePreview(t.Context(), file, "", "image/png", int64(len(data))); err == nil {
+		t.Fatal("corrupt image payload accepted")
+	}
+}

@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react'
-import PreviewQueue from './PreviewQueue.jsx'
 import {
   Board, BoardDetail, DateTimeField, Field, LoadState, SaveForm, Select, Timestamp,
   readLocalDate, segment, useLoad,
@@ -287,7 +286,6 @@ export default function ContentBoard({ api, manager, id, select, refresh }) {
       <h2>Content board</h2>
       {manager && <button type="button" onClick={() => choose('')}>Create content</button>}
     </header>
-    {manager && <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} />}
     {unavailable && id === null && <p role="alert">This content is unavailable to your account.</p>}
     <Board label="Content Kanban" columns={stages} groupBy="stage" records={list.items}
       selected={id} select={choose} renderCard={content => <>

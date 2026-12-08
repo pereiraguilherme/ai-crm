@@ -124,7 +124,7 @@ func TestPreviewWorkerLifecycle(t *testing.T) {
 	step(true)
 	got := load()
 	if got.Status != "partial" || got.ExpiresAt == nil || !got.ExpiresAt.After(now.Add(14*time.Minute)) ||
-		got.Pieces[0].Status != "ready" || len(got.Pieces[0].Assets) != 1 || got.Pieces[1].ErrorCode != "file_size_limit" {
+		got.Pieces[0].Status != "ready" || len(got.Pieces[0].Assets) != 1 || got.Pieces[1].ErrorCode != "file_size_limit" || got.Pieces[1].FailedSourceIndex != 1 {
 		t.Fatalf("unexpected preparation: %+v", got)
 	}
 	if !bytes.Equal(storage[got.Pieces[0].Assets[0].Key], imageBytes.Bytes()) {
@@ -144,6 +144,17 @@ func TestPreviewWorkerLifecycle(t *testing.T) {
 
 	set(bson.M{"status": "preparing", "leaseId": "stale", "leaseUntil": now.Add(-time.Second), "attempts": 1})
 	old := load()
+	if err := w.upload(ctx, old, "stale-object", "unused", "image/png", 0); err == nil {
+		t.Fatal("stale lease registered an upload")
+	}
+	if _, err := db.Collection("preview_objects").InsertOne(ctx, bson.M{"_id": "late", "preparationId": p.ID, "orphaned": true}); err != nil {
+		t.Fatal(err)
+	}
+	storage["late"] = []byte("late upload")
+	step(true)
+	if _, exists := storage["late"]; exists {
+		t.Fatal("late object survived orphan cleanup")
+	}
 	step(true)
 	if err := w.finish(ctx, old, bson.M{"status": "stale_attempt"}); err == nil {
 		t.Fatal("stale worker updated a recovered preparation")

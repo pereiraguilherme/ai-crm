@@ -13,6 +13,9 @@ const statusLabels = {
 }
 const errors = {
   shared_drive_unconfigured: 'Set up the agency’s Shared Drive before preparing previews.',
+  drive_wrong_drive: 'Choose a file from this agency’s Shared Drive.',
+  drive_access_denied: 'Check whether the worker can download this file.',
+  drive_file_unavailable: 'Check whether the file is still available in the Shared Drive.',
   drive_auth: 'Check the agency’s Shared Drive credentials before retrying.',
   drive_source_changed: 'The Drive source changed. Submit a new version with the current Drive file version.',
   drive_checksum_mismatch: 'The Drive file could not be verified. Check the source file and submit it again.',
@@ -35,7 +38,8 @@ function PreparationResult({ result, titles, clientName, pollError }) {
     <ul className="entries">{result.pieces.map(piece => <li key={piece.contentId}>
       <strong>{titles.get(piece.versionId) ?? piece.contentId}</strong>
       {' · '}{statusLabels[piece.status] ?? piece.status}
-      {piece.errorCode && <div>{errors[piece.errorCode] ?? `Preview preparation failed (${piece.errorCode}).`}</div>}
+      {piece.errorCode && <div>{piece.failedSourceIndex && <strong>File {piece.failedSourceIndex}
+        {piece.failedSourceName && ' · ' + piece.failedSourceName}{': '}</strong>}{errors[piece.errorCode] ?? `Preview preparation failed (${piece.errorCode}).`}</div>}
     </li>)}</ul>
   </section>
 }
@@ -177,4 +181,12 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
     {result && <PreparationResult result={result} titles={job.titles}
       clientName={clientNames.get(result.clientId) ?? result.clientId} pollError={pollError} />}
   </details>
+}
+
+export function StaffPreviewQueue({ api, visible, refresh }) {
+  const clients = useLoad(api, visible ? '/clients' : null, true)
+  const clientNames = new Map(clients.items.map(client => [client.id, client.name]))
+  return <div hidden={!visible}>
+    <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} />
+  </div>
 }
