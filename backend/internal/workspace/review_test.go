@@ -115,13 +115,17 @@ func TestReviewStreamLimits(t *testing.T) {
 
 func TestCanonicalReviewOrigin(t *testing.T) {
 	cases := map[string]string{
-		"https://Review.Example.test:443": "https://review.example.test",
-		"http://LOCALHOST:05173":          "http://localhost:5173",
-		"http://127.0.0.1:80":             "http://127.0.0.1",
-		"https://review.example.test:444": "https://review.example.test:444",
-		"https://review.example.test:0":   "",
-		"https://review.example.test?":    "",
-		"http://review.example.test":      "",
+		"https://Review.Example.test:443":     "https://review.example.test",
+		"https://xn--bcher-kva.example":       "https://xn--bcher-kva.example",
+		"https://bücher.example:443":          "",
+		"https://[2001:0db8:0:0:0:0:0:1]:443": "https://[2001:db8::1]",
+		"https://[fe80::1%25eth0]":            "",
+		"http://LOCALHOST:05173":              "http://localhost:5173",
+		"http://127.0.0.1:80":                 "http://127.0.0.1",
+		"https://review.example.test:444":     "https://review.example.test:444",
+		"https://review.example.test:0":       "",
+		"https://review.example.test?":        "",
+		"http://review.example.test":          "",
 	}
 	for value, want := range cases {
 		got, err := canonicalReviewOrigin(value)

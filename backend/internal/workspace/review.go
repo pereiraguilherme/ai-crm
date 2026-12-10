@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -112,6 +113,18 @@ func canonicalReviewOrigin(value string) (string, error) {
 		return "", invalidOrigin
 	}
 	host := strings.ToLower(u.Hostname())
+	for _, char := range host {
+		if char > 127 {
+			return "", errors.New("APP_ORIGIN must use the browser's ASCII hostname, including Punycode for internationalized domains")
+		}
+	}
+	if strings.Contains(host, ":") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.Zone() != "" || ip.Is4In6() {
+			return "", errors.New("APP_ORIGIN must use a valid IPv6 host without a zone or mapped IPv4 address")
+		}
+		host = ip.String()
+	}
 	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1")) {
 		return "", invalidOrigin
 	}
