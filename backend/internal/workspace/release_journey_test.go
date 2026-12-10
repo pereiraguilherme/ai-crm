@@ -107,8 +107,15 @@ func testReviewedMilestone(t *testing.T, ctx context.Context, worker previewWork
 		status = "late"
 	}
 	day := saved.CreatedAt.Format(time.DateOnly)
-	query := url.Values{"clientId": {clientID}, "metric": {"approval"}, "status": {status},
+	query := url.Values{"clientId": {clientID},
 		"mode": {"completed"}, "timeZone": {"UTC"}, "start": {day}, "end": {day}}
+	summary := staff("GET", "/dashboard?"+query.Encode(), "manager", "", "", http.StatusOK)
+	if summary["approval"].(map[string]any)[status] != float64(1) {
+		t.Fatalf("dashboard approval count did not include the new decision: %+v", summary)
+	}
+	query.Set("metric", "approval")
+	query.Set("status", status)
+	query.Set("asOf", summary["asOf"].(string))
 	report := staff("GET", "/dashboard/records?"+query.Encode(), "manager", "", "", http.StatusOK)
 	items := report["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["id"] != pieceID {
