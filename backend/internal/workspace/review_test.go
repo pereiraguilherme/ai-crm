@@ -115,6 +115,7 @@ func TestReviewStreamLimits(t *testing.T) {
 
 func TestCanonicalReviewOrigin(t *testing.T) {
 	cases := map[string]string{
+		"https://K.example":                   "",
 		"https://Review.Example.test:443":     "https://review.example.test",
 		"https://xn--bcher-kva.example":       "https://xn--bcher-kva.example",
 		"https://bücher.example:443":          "",

@@ -112,12 +112,13 @@ func canonicalReviewOrigin(value string) (string, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") {
 		return "", invalidOrigin
 	}
-	host := strings.ToLower(u.Hostname())
+	host := u.Hostname()
 	for _, char := range host {
 		if char > 127 {
 			return "", errors.New("APP_ORIGIN must use the browser's ASCII hostname, including Punycode for internationalized domains")
 		}
 	}
+	host = strings.ToLower(host)
 	if strings.Contains(host, ":") {
 		ip, err := netip.ParseAddr(host)
 		if err != nil || ip.Zone() != "" || ip.Is4In6() {
