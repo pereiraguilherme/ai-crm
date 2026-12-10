@@ -166,3 +166,61 @@ nav button[aria-pressed="false"], .records button, button.secondary { background
   body:has(.customer-review) { padding: 1rem .65rem; }
   .review-decision .row > button { flex: 1 1 auto; }
 }
+
+.manager-dashboard { margin-top: 1.5rem; }
+.manager-dashboard h2 { margin: 0 0 1rem; }
+.dashboard-filters, .dashboard-panel {
+  min-width: 0;
+  padding: clamp(.75rem, 2vw, 1.25rem);
+  border: 1px solid #dedbe8;
+  border-radius: .75rem;
+}
+.dashboard-filters { background: #f5f4f8; }
+.dashboard-filter-fields, .dashboard-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: .75rem;
+}
+.dashboard-filter-fields label { min-width: 0; }
+.dashboard-time-zone, .dashboard-record-client, .dashboard-summary > small { color: #5c5570; }
+.dashboard-client-options { margin-top: .75rem; }
+.dashboard-client-options p { margin: 0; }
+.dashboard-summary { margin-top: 1.25rem; }
+.dashboard-charts {
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  margin-top: .5rem;
+}
+.dashboard-charts .dashboard-panel { margin: 0; }
+.dashboard-panel h3 { margin: 0 0 .75rem; font-size: 1.05rem; }
+.dashboard-chart ul { list-style: none; display: grid; gap: .35rem; margin: 0; padding: 0; }
+.dashboard-count {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: .25rem .75rem;
+  width: 100%;
+  padding: .45rem .6rem;
+  border: 1px solid transparent;
+  background: #f5f4f8;
+  color: #31277c;
+  text-align: left;
+}
+.dashboard-count:hover, .dashboard-count[aria-pressed="true"] { background: #eeecf8; border-color: #4338a2; }
+.dashboard-count strong { font-variant-numeric: tabular-nums; }
+.dashboard-bar {
+  grid-column: 1 / -1;
+  height: .45rem;
+  border-radius: 1rem;
+  background: #dedbe8;
+}
+.dashboard-bar > span { display: block; height: 100%; border-radius: inherit; background: #4338a2; }
+.dashboard-drilldown { margin-top: 1rem; }
+.dashboard-drilldown h3:focus-visible, .dashboard-records a:focus-visible {
+  outline: 2px solid #4338a2;
+  outline-offset: 2px;
+}
+.dashboard-records { margin: 0 0 .75rem; }
+.dashboard-records > li { display: grid; gap: .25rem; }
+.dashboard-records a { justify-self: start; color: #31277c; font-weight: 650; }
+.dashboard-records dl { display: flex; flex-wrap: wrap; gap: 0 1.5rem; margin: 0; font-size: .875rem; }
+.dashboard-records dd { margin: 0; }

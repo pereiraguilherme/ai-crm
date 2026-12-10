@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import ContentBoard from './Content.jsx'
+import Dashboard from './Dashboard.jsx'
 import { StaffPreviewQueue } from './PreviewQueue.jsx'
 import {
   Board, BoardDetail, DateTimeField, Field, LoadState, SaveForm, Select, Timestamp,
@@ -8,11 +9,20 @@ import {
 
 const statuses = ['backlog', 'todo', 'in_progress', 'done']
 const statusLabel = { backlog: 'Backlog', todo: 'To do', in_progress: 'In progress', done: 'Done' }
-const views = { tasks: 'Tasks', content: 'Content', clients: 'Clients', audit: 'Audit' }
+const views = { dashboard: 'Dashboard', tasks: 'Tasks', content: 'Content', clients: 'Clients', audit: 'Audit' }
 
 function readRoute() {
   const params = new URLSearchParams(window.location.search)
   return { view: params.get('view') ?? 'tasks', id: params.get('id') }
+}
+
+function workspaceUrl(view, id = null) {
+  const url = new URL(window.location.href)
+  if (view === 'tasks' && id === null) url.searchParams.delete('view')
+  else url.searchParams.set('view', view)
+  if (id === null) url.searchParams.delete('id')
+  else url.searchParams.set('id', id)
+  return url.href
 }
 
 function useWorkspaceRoute() {
@@ -24,12 +34,8 @@ function useWorkspaceRoute() {
   }, [])
 
   function navigate(view, id = null, { replace = false } = {}) {
-    const url = new URL(window.location.href)
-    if (view === 'tasks' && id === null) url.searchParams.delete('view')
-    else url.searchParams.set('view', view)
-    if (id === null) url.searchParams.delete('id')
-    else url.searchParams.set('id', id)
-    if (url.href === window.location.href) return
+    const url = workspaceUrl(view, id)
+    if (url === window.location.href) return
     const update = replace ? 'replaceState' : 'pushState'
     window.history[update](window.history.state, '', url)
     setRoute(readRoute())
@@ -349,7 +355,8 @@ export default function Staff({ membership, getToken }) {
     </nav>
     {manager && <StaffPreviewQueue key={membership.agencyId + ':' + membership.userId} api={api}
       visible={view === 'content'} refresh={contentRefresh} onShared={() => setContentRefresh(value => value + 1)} />}
-    {view === 'clients' ? <Clients api={api} /> :
+    {view === 'dashboard' ? <Dashboard api={api} recordUrl={workspaceUrl} navigate={navigate} /> :
+      view === 'clients' ? <Clients api={api} /> :
       view === 'audit' ? <Audit api={api} /> :
       view === 'content' ? <ContentBoard api={api} manager={manager} id={id} refresh={contentRefresh}
         select={(nextId, options) => navigate('content', nextId, options)} /> :
