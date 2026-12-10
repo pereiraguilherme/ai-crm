@@ -20,7 +20,9 @@ Reviews are valid for 10 minutes from activation. Every review API request check
 
 Set `APP_ORIGIN` to the exact web origin and set `REVIEW_SIGNING_KEY` to at least 32 random bytes encoded as hex. Generate a key with `openssl rand -hex 32` and keep it in local or deployment configuration. Compose passes the public origin and the private SeaweedFS configuration to Go. Use localhost during local development and HTTPS in deployment.
 
-`REVIEW_STREAMS_PER_LINK` defaults to four concurrent media requests. `REVIEW_STREAMS_PER_INSTANCE` defaults to eight. Both accept positive integers. A request above either limit receives a retryable HTTP 429.
+Use the browser's ASCII origin for internationalized domain names. Go normalizes hostname case, IPv6 spelling, and default ports before comparing the request origin.
+
+`REVIEW_STREAMS_PER_LINK` defaults to four concurrent media requests. `REVIEW_STREAMS_PER_INSTANCE` defaults to eight. Both accept positive integers. A request above either limit receives a retryable HTTP 429. A stalled socket write times out after 30 seconds.
 
 The server derives each link secret from the server key and the review ID, so the stored write result contains no reusable link credential. Customer session tokens are random and stored as digests. On rotation, a new link signature requires a new share URL. Active cookies expire according to their existing review.
 
