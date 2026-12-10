@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { LoadState, Select, Timestamp, segment, useLoad } from './StaffUI.jsx'
+import { expiryDeadline } from './serverClock.js'
 
 const shareErrors = {
   preparation_not_ready: 'Prepare the previews again before sharing.',
   review_conflict: 'At least one selected piece is already in an active review. Select that review for replacement or deselect the piece.',
 }
 
-function ShareSelection({ preparation, titles, candidates, busy, share }) {
+function ShareSelection({ preparation, titles, candidates, busy, refreshing, share }) {
   const [selection, setSelection] = useState(null)
   const [replacement, setReplacement] = useState('')
   const ready = preparation.pieces.filter(piece => piece.status === 'ready')
@@ -16,7 +17,7 @@ function ShareSelection({ preparation, titles, candidates, busy, share }) {
 
   return <form onSubmit={async event => {
     event.preventDefault()
-    if (!versionIds.length || !validReplacement) return
+    if (refreshing || !versionIds.length || !validReplacement) return
     if (await share(preparation.id, versionIds, replacement)) setReplacement('')
   }}>
     <fieldset disabled={busy}>
@@ -43,7 +44,7 @@ function ShareSelection({ preparation, titles, candidates, busy, share }) {
         </option>)}
       </Select>}
       {replacement && validReplacement && <p>The earlier link will close when the replacement is created.</p>}
-      <button disabled={!versionIds.length || !validReplacement}>
+      <button disabled={refreshing || !versionIds.length || !validReplacement}>
         {busy ? 'Sharing…' : replacement ? 'Replace review link' : 'Share selected pieces'}
       </button>
     </fieldset>
@@ -95,37 +96,50 @@ export default function ReviewSharing({ api, clientId, preparation, titles, onSh
   const [notice, setNotice] = useState('')
   const [, updateTime] = useState(0)
   const writing = useRef(false)
-  const merged = new Map([...reviews.items, ...created.values()].map(review => [review.id, review]))
-  const active = [...merged.values()].filter(review => review.clientId === clientId && review.active
-    && !inactive.has(review.id) && Date.parse(review.expiresAt) > Date.now())
-  const nextExpiry = Math.min(...active.map(review => Date.parse(review.expiresAt)))
+  const merged = new Map([...created.values(), ...reviews.items].map(review => [review.id, review]))
+  const now = performance.now()
+  const active = []
+  let nextExpiry = Infinity
+  for (const review of merged.values()) {
+    if (review.clientId !== clientId || !review.active || inactive.has(review.id)) continue
+    const deadline = expiryDeadline(review.expiresAt, reviews.clockOffset ?? created.get(review.id)?.clockOffset)
+    if (deadline <= now) continue
+    active.push(review)
+    if (Number.isFinite(deadline)) nextExpiry = Math.min(nextExpiry, deadline)
+  }
 
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return
-    const timer = setTimeout(() => updateTime(value => value + 1), Math.max(0, nextExpiry - Date.now()))
+    const timer = setTimeout(() => updateTime(value => value + 1), Math.max(0, nextExpiry - performance.now()))
     return () => clearTimeout(timer)
   }, [nextExpiry])
 
   async function share(preparationId, versionIds, replaceReviewId) {
-    if (writing.current || Date.parse(preparation.expiresAt) <= Date.now()) return
+    if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const { record, acknowledge } = await api('/reviews', {
+      const { record, clockOffset, acknowledge } = await api('/reviews', {
         method: 'POST',
         body: JSON.stringify({ preparationId, versionIds, ...(replaceReviewId && { replaceReviewId }) }),
       })
-      setCreated(current => new Map(current).set(record.id, { ...record, preparationId, active: true }))
+      setCreated(current => new Map(current).set(record.id, { ...record, clockOffset, active: true }))
       if (replaceReviewId) setInactive(current => new Set(current).add(replaceReviewId))
       setNotice(replaceReviewId ? 'Replacement review created.' : 'Customer review created.')
       acknowledge()
       onShared()
       return true
     } catch (failure) {
+      if (failure.status === 410 && replaceReviewId && failure.code !== 'preparation_expired') {
+        setInactive(current => new Set(current).add(replaceReviewId))
+        reviews.reload()
+        setError('The selected review is no longer active. Your pieces are still selected. Choose another active review or share a new link.')
+        return true
+      }
       setError(failure.status === 410
-        ? 'The preparation or selected review expired. Check the active reviews before sharing again.'
+        ? 'This preparation expired. Prepare the previews again before sharing.'
         : 'Could not share the selected pieces. ' + (shareErrors[failure.code] ?? failure.message))
     } finally {
       writing.current = false
@@ -137,9 +151,8 @@ export default function ReviewSharing({ api, clientId, preparation, titles, onSh
     && preparation.pieces.some(piece => piece.status === 'ready')
   return <section aria-label="Customer reviews">
     <h4>Customer reviews</h4>
-    {canShare && <ShareSelection key={preparation.id} preparation={preparation} titles={titles} busy={busy}
-      candidates={active.filter(review => !review.preparationId || review.preparationId === preparation.id)}
-      share={share} />}
+    {canShare && <ShareSelection key={preparation.id} preparation={preparation} titles={titles}
+      busy={busy} refreshing={reviews.loading} candidates={active} share={share} />}
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     <LoadState query={reviews} />

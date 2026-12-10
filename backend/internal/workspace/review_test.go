@@ -78,6 +78,14 @@ func TestReviewSessionScoping(t *testing.T) {
 		strings.Contains(res.Body.String(), "private-object") || strings.Contains(res.Body.String(), "private-drive-file") {
 		t.Fatalf("invalid review response: %d %s", res.Code, res.Body)
 	}
+	var timing struct {
+		ExpiresAt  time.Time `json:"expiresAt"`
+		ServerTime time.Time `json:"serverTime"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &timing); err != nil || !timing.ExpiresAt.Equal(expires) ||
+		timing.ServerTime.IsZero() || !timing.ServerTime.Before(expires) {
+		t.Fatalf("invalid review timestamps: %#v (%v)", timing, err)
+	}
 	if res := call("GET", customerPath("other"), "", nil, cookie); res.Code != 410 {
 		t.Fatalf("cross-review session returned %d", res.Code)
 	}
@@ -103,6 +111,34 @@ func TestReviewStreamLimits(t *testing.T) {
 	if !access.claimStream("third") {
 		t.Fatal("released stream slot was not reusable")
 	}
+}
+
+func TestCanonicalReviewOrigin(t *testing.T) {
+	cases := map[string]string{
+		"https://Review.Example.test:443": "https://review.example.test",
+		"http://LOCALHOST:05173":          "http://localhost:5173",
+		"http://127.0.0.1:80":             "http://127.0.0.1",
+		"https://review.example.test:444": "https://review.example.test:444",
+		"https://review.example.test:0":   "",
+		"https://review.example.test?":    "",
+		"http://review.example.test":      "",
+	}
+	for value, want := range cases {
+		got, err := canonicalReviewOrigin(value)
+		if got != want || (err != nil) != (want == "") {
+			t.Errorf("canonicalReviewOrigin(%q) = %q, %v; want %q", value, got, err, want)
+		}
+	}
+}
+
+type reviewDeadlineRecorder struct {
+	*httptest.ResponseRecorder
+	deadlines []time.Time
+}
+
+func (w *reviewDeadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines = append(w.deadlines, deadline)
+	return nil
 }
 
 func TestCustomerMediaRange(t *testing.T) {
@@ -132,9 +168,13 @@ func TestCustomerMediaRange(t *testing.T) {
 	request.SetPathValue("index", "0")
 	request.Header.Set("Range", "bytes=1-3")
 	output := httptest.NewRecorder()
-	s.customerMedia(output, request, link)
+	timed := &reviewDeadlineRecorder{ResponseRecorder: output}
+	s.customerMedia(timed, request, link)
 	if output.Code != http.StatusPartialContent || output.Header().Get("Content-Range") != "bytes 1-3/5" || output.Body.String() != "ide" {
 		t.Fatalf("wrong range response: %d %v %q", output.Code, output.Header(), output.Body.String())
+	}
+	if len(timed.deadlines) < 2 || timed.deadlines[0].IsZero() || !timed.deadlines[len(timed.deadlines)-1].IsZero() {
+		t.Fatalf("wrong media write deadlines: %v", timed.deadlines)
 	}
 	request.Header.Set("Range", "bytes=5-")
 	output = httptest.NewRecorder()

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReviewSharing from './ReviewSharing.jsx'
+import { expiryDeadline } from './serverClock.js'
 import { LoadState, Select, Timestamp, segment, useLoad } from './StaffUI.jsx'
 
 const pollInterval = 2000
@@ -79,9 +80,11 @@ export default function PreviewQueue({ api, clients, clientNames, refresh, onSha
 
     async function poll() {
       try {
-        const updated = await api('/preparations/' + segment(id), { signal: controller.signal })
+        const { record: updated, clockOffset } = await api('/preparations/' + segment(id), {
+          signal: controller.signal, withClock: true,
+        })
         if (controller.signal.aborted) return
-        setJob(current => current?.result.id === id ? { ...current, result: updated } : current)
+        setJob(current => current?.result.id === id ? { ...current, result: updated, clockOffset } : current)
         setPollError(null)
         if (!isActive(updated.status)) return
       } catch (error) {
@@ -99,17 +102,16 @@ export default function PreviewQueue({ api, clients, clientNames, refresh, onSha
     }
   }, [api, id, active])
 
-  const expiresAt = result?.expiresAt
+  const deadline = expiryDeadline(result?.expiresAt, job?.clockOffset)
   const canExpire = ['ready', 'partial', 'failed'].includes(result?.status)
   useEffect(() => {
-    const expiry = Date.parse(expiresAt)
-    if (!canExpire || !Number.isFinite(expiry)) return
+    if (!canExpire || !Number.isFinite(deadline)) return
     const timer = setTimeout(() => {
       setJob(current => current?.result.id === id
         ? { ...current, result: { ...current.result, status: 'expired' } } : current)
-    }, Math.max(0, expiry - Date.now()))
+    }, Math.max(0, deadline - performance.now()))
     return () => clearTimeout(timer)
-  }, [id, expiresAt, canExpire])
+  }, [id, deadline, canExpire])
 
   async function prepare(event) {
     event.preventDefault()
@@ -121,9 +123,9 @@ export default function PreviewQueue({ api, clients, clientNames, refresh, onSha
     // The staff client keys write retries by body, so preserve a stable order.
     const versionIds = [...titles.keys()].sort()
     try {
-      const { record, acknowledge } = await api('/preparations', { method: 'POST', body: JSON.stringify({ versionIds }) })
+      const { record, clockOffset, acknowledge } = await api('/preparations', { method: 'POST', body: JSON.stringify({ versionIds }) })
       if (mounted.current) {
-        setJob({ result: record, titles })
+        setJob({ result: record, titles, clockOffset })
         setPollError(null)
         acknowledge()
       }

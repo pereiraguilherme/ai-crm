@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { expiryDeadline, serverClockOffset } from './serverClock.js'
 
 const outcomes = { approved: 'Approved', changes_requested: 'Changes requested' }
 const layouts = { feed: 'Feed post', carousel: 'Carousel', reel: 'Reel', story: 'Story' }
@@ -151,10 +152,12 @@ export default function CustomerReview({ reviewId }) {
           window.history.replaceState(window.history.state, '', pathname + search)
         }
         const response = await request(path, { signal })
+        const receivedAt = performance.now()
         const review = await response.json()
-        if (!signal.aborted) {
-          setView(Date.parse(review.expiresAt) <= Date.now() ? { status: 'closed' } : { status: 'ready', review })
-        }
+        if (signal.aborted) return
+        const clockOffset = serverClockOffset(review.serverTime, response.headers.get('Date'), receivedAt)
+        const deadline = expiryDeadline(review.expiresAt, clockOffset)
+        setView(deadline <= performance.now() ? { status: 'closed' } : { status: 'ready', review, deadline })
       } catch (error) {
         if (!signal.aborted) setView({ status: accessIssue(error) })
       }
@@ -164,12 +167,12 @@ export default function CustomerReview({ reviewId }) {
     return () => controller.abort()
   }, [path, attempt])
 
-  const expiry = Date.parse(view.review?.expiresAt)
+  const deadline = view.deadline
   useEffect(() => {
-    if (!Number.isFinite(expiry)) return
-    const timer = setTimeout(() => setView({ status: 'closed' }), Math.max(0, expiry - Date.now()))
+    if (!Number.isFinite(deadline)) return
+    const timer = setTimeout(() => setView({ status: 'closed' }), Math.max(0, deadline - performance.now()))
     return () => clearTimeout(timer)
-  }, [expiry])
+  }, [deadline])
 
   async function checkAccess() {
     try {

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,10 +84,9 @@ func NewReviewAccess() (*reviewAccess, error) {
 	if err != nil || len(key) < 32 {
 		return nil, errors.New("REVIEW_SIGNING_KEY must contain at least 32 random bytes encoded as hex")
 	}
-	u, err := url.Parse(os.Getenv("APP_ORIGIN"))
-	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
-		return nil, errors.New("APP_ORIGIN must be an HTTPS origin or an HTTP localhost origin")
+	origin, err := canonicalReviewOrigin(os.Getenv("APP_ORIGIN"))
+	if err != nil {
+		return nil, err
 	}
 	storage, err := media.NewStorage(os.Getenv("PREVIEW_STORAGE_ENDPOINT"), os.Getenv("PREVIEW_STORAGE_BUCKET"),
 		os.Getenv("PREVIEW_STORAGE_ACCESS_KEY"), os.Getenv("PREVIEW_STORAGE_SECRET_KEY"))
@@ -101,8 +101,33 @@ func NewReviewAccess() (*reviewAccess, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &reviewAccess{origin: u.String(), key: key, storage: storage,
+	return &reviewAccess{origin: origin, key: key, storage: storage,
 		reviewLimit: reviewLimit, totalLimit: totalLimit, perReview: map[string]int{}}, nil
+}
+
+func canonicalReviewOrigin(value string) (string, error) {
+	invalidOrigin := errors.New("APP_ORIGIN must be an HTTPS origin or an HTTP localhost origin")
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.ForceQuery || u.RawQuery != "" || strings.Contains(value, "#") {
+		return "", invalidOrigin
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1")) {
+		return "", invalidOrigin
+	}
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return "", invalidOrigin
+		}
+		if (u.Scheme == "https" && number != 443) || (u.Scheme == "http" && number != 80) {
+			return u.Scheme + "://" + net.JoinHostPort(host, strconv.FormatUint(number, 10)), nil
+		}
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return u.Scheme + "://" + host, nil
 }
 
 func reviewStreamLimit(name string, fallback int) (int, error) {
@@ -275,7 +300,7 @@ func (s service) customerReview(w http.ResponseWriter, r *http.Request, link rev
 		}
 		pieces = append(pieces, entry)
 	}
-	respond(w, http.StatusOK, bson.M{"expiresAt": link.ExpiresAt, "pieces": pieces})
+	respond(w, http.StatusOK, bson.M{"expiresAt": link.ExpiresAt, "serverTime": time.Now().UTC(), "pieces": pieces})
 }
 
 var singleByteRange = regexp.MustCompile(`^bytes=([0-9]{1,18}-[0-9]{0,18}|-[0-9]{1,18})$`)
@@ -350,8 +375,35 @@ func (s service) customerMedia(w http.ResponseWriter, r *http.Request, link revi
 		w.WriteHeader(http.StatusPartialContent)
 	}
 	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, obj.Body)
+		deadline, _ := ctx.Deadline()
+		stream := reviewStreamWriter{w, http.NewResponseController(w), deadline}
+		if _, err := io.Copy(stream, obj.Body); err == nil {
+			stream.setWriteDeadline()
+			if err := stream.connection.Flush(); err == nil {
+				_ = stream.connection.SetWriteDeadline(time.Time{})
+			}
+		}
 	}
+}
+
+type reviewStreamWriter struct {
+	response   http.ResponseWriter
+	connection *http.ResponseController
+	deadline   time.Time
+}
+
+func (w reviewStreamWriter) setWriteDeadline() {
+	// An idle client can block a socket write even after storage reads time out.
+	deadline := time.Now().Add(30 * time.Second)
+	if w.deadline.Before(deadline) {
+		deadline = w.deadline
+	}
+	_ = w.connection.SetWriteDeadline(deadline)
+}
+
+func (w reviewStreamWriter) Write(data []byte) (int, error) {
+	w.setWriteDeadline()
+	return w.response.Write(data)
 }
 
 func (a *reviewAccess) claimStream(id string) bool {
