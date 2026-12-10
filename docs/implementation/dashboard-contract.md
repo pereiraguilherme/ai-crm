@@ -13,4 +13,10 @@ The drill-down also accepts `metric` (`tasks`, `approval`, or `publication`), `s
 
 Approval completion comes from a customer's approval of the most recently shared version. Publication completion uses the actual time a manager recorded. A completion at the deadline counts as on time. The dashboard displays instants in the viewer's browser time zone.
 
+## Local demo
+
+Configure Auth0 and demo subjects using the [web identity contract](./web-identity-contract.md), then run `make up` and `make seed`. The seed adds two clients, an example brief, assigned tasks, content cards, and historical milestone data. Repeat runs preserve workspace edits. Sign in as the configured demo manager to see the dashboard or as the contributor to see the assigned work.
+
+`make integration-test` runs the review-to-dashboard journey against MongoDB. It uses test staff identities and fixture media to exercise draft submission, preview preparation, the customer session, private preview retrieval, customer approval, and the dashboard count and drill-down. Use the [Drive preview configuration](./preview-contract.md) to run that workflow with a real Shared Drive.
+
 [Approved design](../designs/marketing-agency-workspace.md)
