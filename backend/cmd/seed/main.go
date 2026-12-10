@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"ai-crm/backend/internal/identity"
+	"ai-crm/backend/internal/workspace"
 )
 
 func main() {
@@ -22,5 +23,11 @@ func main() {
 	if err := store.Seed(ctx, os.Getenv("AUTH0_ISSUER")); err != nil {
 		log.Fatal(err)
 	}
-	log.Print("Demo agency identities are ready")
+	if err := workspace.EnsureIndexes(ctx, store.Database); err != nil {
+		log.Fatal(err)
+	}
+	if err := workspace.SeedDemo(ctx, store.Database, time.Now()); err != nil {
+		log.Fatal(err)
+	}
+	log.Print("Demo agency identities and workspace records are ready")
 }
