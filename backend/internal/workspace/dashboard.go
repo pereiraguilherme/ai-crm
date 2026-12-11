@@ -31,7 +31,7 @@ var dashboardMetrics = map[string]dashboardMetric{
 type dashboardFilters struct {
 	clientID string
 	mode     string
-	dates    bson.M
+	dates    []bson.M
 	asOf     time.Time
 }
 
@@ -62,51 +62,88 @@ func parseDashboardFilters(query url.Values, asOf time.Time) (dashboardFilters, 
 			return filters, badInput
 		}
 	}
-	filters.dates = bson.M{}
-	var startDay time.Time
+	var lower, upper *time.Time
 	if start := query.Get("start"); start != "" {
-		var err error
-		startDay, err = time.Parse(time.DateOnly, start)
+		day, err := time.Parse(time.DateOnly, start)
 		if err != nil {
 			return filters, badInput
 		}
-		filters.dates["$gte"] = dashboardDayBoundary(startDay, location)
+		lower = &day
 	}
 	if end := query.Get("end"); end != "" {
-		endDay, err := time.Parse(time.DateOnly, end)
-		if err != nil || (query.Get("start") != "" && endDay.Before(startDay)) {
+		day, err := time.Parse(time.DateOnly, end)
+		if err != nil || (lower != nil && day.Before(*lower)) {
 			return filters, badInput
 		}
-		filters.dates["$lt"] = dashboardDayBoundary(endDay.AddDate(0, 0, 1), location)
+		next := day.AddDate(0, 0, 1)
+		upper = &next
 	}
+	filters.dates = dashboardDateRanges(lower, upper, location)
 	return filters, nil
 }
 
-// day encodes the civil date at UTC midnight. Walk the zone intervals in
-// order to choose the first midnight when repeated, or the first valid
-// instant after midnight when a clock change skips it.
-func dashboardDayBoundary(day time.Time, location *time.Location) time.Time {
-	for instant := day.Add(-24 * time.Hour); ; {
+// Lower and upper encode local midnights as UTC calendar values. At each
+// possible change in membership, compare the local clock with both bounds.
+// Adjacent matches merge into one UTC range even when the offset changes.
+func dashboardDateRanges(lower, upper *time.Time, location *time.Location) []bson.M {
+	if lower == nil && upper == nil {
+		return nil
+	}
+	cuts := append(dashboardDateCuts(lower, location), dashboardDateCuts(upper, location)...)
+	slices.SortFunc(cuts, time.Time.Compare)
+
+	ranges := []bson.M{}
+	var active bson.M
+	if lower == nil {
+		active = bson.M{}
+	}
+	for _, cut := range cuts {
+		_, offset := cut.In(location).Zone()
+		local := cut.Add(time.Duration(offset) * time.Second)
+		inside := (lower == nil || !local.Before(*lower)) && (upper == nil || local.Before(*upper))
+		switch {
+		case inside && active == nil:
+			active = bson.M{"$gte": cut}
+		case !inside && active != nil:
+			active["$lt"] = cut
+			ranges = append(ranges, active)
+			active = nil
+		}
+	}
+	if active != nil {
+		ranges = append(ranges, active)
+	}
+	return ranges
+}
+
+// Membership at a civil midnight can change at that midnight or during a
+// clock change that crosses it. IANA offsets are under 24 hours, so only
+// transitions within this window can affect membership at this bound.
+func dashboardDateCuts(day *time.Time, location *time.Location) []time.Time {
+	if day == nil {
+		return nil
+	}
+	var cuts []time.Time
+	windowEnd := day.Add(24 * time.Hour)
+	for instant := day.Add(-24 * time.Hour); instant.Before(windowEnd); {
 		local := instant.In(location)
 		_, offset := local.Zone()
 		_, until := local.ZoneBounds()
-		candidate := day.Add(-time.Duration(offset) * time.Second)
-		if candidate.Before(instant) {
-			candidate = instant
-		}
-		if until.IsZero() {
-			return candidate
-		}
-		until = until.UTC()
-		if !until.After(instant) {
+		if !until.IsZero() && !until.After(instant) {
 			// Extrapolated Go zone bounds can end a leap year a day early.
 			until = time.Date(instant.Year()+1, time.January, 1, 0, 0, 0, 0, time.UTC)
 		}
-		if candidate.Before(until) {
-			return candidate
+		if until.IsZero() || until.After(windowEnd) {
+			until = windowEnd
 		}
-		instant = until
+		cuts = append(cuts, instant)
+		midnight := day.Add(-time.Duration(offset) * time.Second)
+		if midnight.After(instant) && midnight.Before(until) {
+			cuts = append(cuts, midnight)
+		}
+		instant = until.UTC()
 	}
+	return cuts
 }
 
 func (m dashboardMetric) pipeline(a actor, filters dashboardFilters, after string) mongo.Pipeline {
@@ -117,12 +154,24 @@ func (m dashboardMetric) pipeline(a actor, filters dashboardFilters, after strin
 	if after != "" {
 		match["_id"] = bson.M{"$lt": after}
 	}
-	if len(filters.dates) != 0 {
+	if filters.dates != nil {
 		field := m.due
 		if filters.mode == "completed" {
 			field = m.completed
 		}
-		match[field] = filters.dates
+		switch len(filters.dates) {
+		case 0:
+			// A skipped local date has no matching instants.
+			match[field] = bson.M{"$in": bson.A{}}
+		case 1:
+			match[field] = filters.dates[0]
+		default:
+			ranges := make([]bson.M, 0, len(filters.dates))
+			for _, bounds := range filters.dates {
+				ranges = append(ranges, bson.M{field: bounds})
+			}
+			match["$or"] = ranges
+		}
 	}
 	due := "$" + m.due
 	var completed any = bson.M{"$ifNull": bson.A{"$" + m.completed, nil}}
@@ -138,7 +187,7 @@ func (m dashboardMetric) pipeline(a actor, filters dashboardFilters, after strin
 			"title": 1, "clientId": 1, "status": 1, "dueAt": bson.M{"$ifNull": bson.A{due, nil}}, "completedAt": completed,
 		}}},
 	}
-	if m.completed == "approvedAt" && filters.mode == "completed" && len(filters.dates) != 0 {
+	if m.completed == "approvedAt" && filters.mode == "completed" && filters.dates != nil {
 		// The raw timestamp range can use an index. Require qualified
 		// evidence as well after computing the completion timestamp.
 		pipeline = append(pipeline, bson.D{{Key: "$match", Value: bson.M{"completedAt": bson.M{"$ne": nil}}}})

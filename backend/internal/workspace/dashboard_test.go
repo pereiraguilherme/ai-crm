@@ -17,28 +17,48 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-func TestDashboardDayBoundary(t *testing.T) {
-	for _, tc := range []struct{ zone, date, want string }{
-		{"America/New_York", "2025-03-09", "2025-03-09T05:00:00Z"},
-		{"America/New_York", "2025-03-10", "2025-03-10T04:00:00Z"},
-		{"America/New_York", "2025-11-02", "2025-11-02T04:00:00Z"},
-		{"America/New_York", "2025-11-03", "2025-11-03T05:00:00Z"},
-		{"America/Sao_Paulo", "2018-11-04", "2018-11-04T03:00:00Z"},
-		{"America/Havana", "2025-11-02", "2025-11-02T04:00:00Z"},
-		{"Pacific/Apia", "2011-12-30", "2011-12-30T10:00:00Z"},
-		{"America/New_York", "2400-12-31", "2400-12-31T05:00:00Z"},
+func TestDashboardDateRanges(t *testing.T) {
+	for _, tc := range []struct {
+		zone, start, end string
+		want             []string
+	}{
+		{"America/New_York", "2025-03-09", "2025-03-09", []string{"2025-03-09T05:00:00Z/2025-03-10T04:00:00Z"}},
+		{"America/New_York", "2025-11-02", "2025-11-02", []string{"2025-11-02T04:00:00Z/2025-11-03T05:00:00Z"}},
+		{"America/Sao_Paulo", "2018-11-04", "", []string{"2018-11-04T03:00:00Z/"}},
+		{"America/Havana", "2025-11-02", "", []string{"2025-11-02T04:00:00Z/"}},
+		{"Pacific/Apia", "2011-12-30", "", []string{"2011-12-30T10:00:00Z/"}},
+		{"Pacific/Apia", "", "2011-12-30", []string{"/2011-12-30T10:00:00Z"}},
+		{"Pacific/Apia", "2011-12-30", "2011-12-30", []string{}},
+		{"America/New_York", "1990-01-01", "2400-12-30", []string{"1990-01-01T05:00:00Z/2400-12-31T05:00:00Z"}},
+		{"", "2025-03-09", "2025-03-09", []string{"2025-03-09T00:00:00Z/2025-03-10T00:00:00Z"}},
+		{"America/Goose_Bay", "2009-10-31", "2009-10-31", []string{
+			"2009-10-31T03:00:00Z/2009-11-01T03:00:00Z", "2009-11-01T03:01:00Z/2009-11-01T04:00:00Z"}},
+		{"America/Goose_Bay", "2009-11-01", "2009-11-01", []string{
+			"2009-11-01T03:00:00Z/2009-11-01T03:01:00Z", "2009-11-01T04:00:00Z/2009-11-02T04:00:00Z"}},
+		{"America/Goose_Bay", "2009-11-01", "", []string{
+			"2009-11-01T03:00:00Z/2009-11-01T03:01:00Z", "2009-11-01T04:00:00Z/"}},
+		{"America/Goose_Bay", "", "2009-10-31", []string{
+			"/2009-11-01T03:00:00Z", "2009-11-01T03:01:00Z/2009-11-01T04:00:00Z"}},
+		{"America/Goose_Bay", "", "", nil},
 	} {
-		t.Run(tc.zone+"/"+tc.date, func(t *testing.T) {
-			location, err := time.LoadLocation(tc.zone)
+		t.Run(tc.zone+"/"+tc.start+"/"+tc.end, func(t *testing.T) {
+			query := url.Values{"timeZone": {tc.zone}, "start": {tc.start}, "end": {tc.end}}
+			filters, err := parseDashboardFilters(query, time.Time{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			day, err := time.Parse(time.DateOnly, tc.date)
-			if err != nil {
-				t.Fatal(err)
+			format := func(value any) string {
+				if instant, ok := value.(time.Time); ok {
+					return instant.Format(time.RFC3339)
+				}
+				return ""
 			}
-			if got := dashboardDayBoundary(day, location).Format(time.RFC3339); got != tc.want {
-				t.Fatalf("boundary = %s, want %s", got, tc.want)
+			var got []string
+			for _, interval := range filters.dates {
+				got = append(got, format(interval["$gte"])+"/"+format(interval["$lt"]))
+			}
+			if !slices.Equal(got, tc.want) || (filters.dates == nil) != (tc.want == nil) {
+				t.Fatalf("ranges = %#v, want %#v", filters.dates, tc.want)
 			}
 		})
 	}
@@ -240,6 +260,73 @@ func TestManagerDashboard(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("midnight rollback", func(t *testing.T) {
+		const rollbackClient = "rollback-client"
+		taskIDs, pieceIDs := []string{}, []string{}
+		for _, value := range []string{
+			"2009-11-01T02:30:00Z", "2009-11-01T03:00:00Z", "2009-11-01T03:30:00Z", "2009-11-01T04:00:00Z",
+		} {
+			at, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskIDs = append(taskIDs, addTask(agency, rollbackClient, "done", &at, &at))
+			pieceIDs = append(pieceIDs, addPiece(agency, rollbackClient, "draft", "shared", at, at, &at, &at))
+		}
+		addTask(agency, rollbackClient, "done", nil, nil)
+		for _, mode := range []string{"due", "completed"} {
+			for _, tc := range []struct {
+				name, zone, start, end string
+				positions              []int
+			}{
+				{"Oct 31", "America/Goose_Bay", "2009-10-31", "2009-10-31", []int{0, 2}},
+				{"Nov 1", "America/Goose_Bay", "2009-11-01", "2009-11-01", []int{1, 3}},
+				{"upper bound", "America/Goose_Bay", "", "2009-10-31", []int{0, 2}},
+				{"lower bound", "America/Goose_Bay", "2009-11-01", "", []int{1, 3}},
+				{"both days", "America/Goose_Bay", "2009-10-31", "2009-11-01", []int{0, 1, 2, 3}},
+				{"default zone", "", "2009-11-01", "2009-11-01", []int{0, 1, 2, 3}},
+				{"skipped day", "Pacific/Apia", "2011-12-30", "2011-12-30", nil},
+			} {
+				t.Run(mode+"/"+tc.name, func(t *testing.T) {
+					query := url.Values{"clientId": {rollbackClient}, "mode": {mode}, "timeZone": {tc.zone},
+						"start": {tc.start}, "end": {tc.end}}
+					var counts summary
+					request(t, "", "manager", query, http.StatusOK, &counts)
+					query.Set("asOf", counts.AsOf.Format(time.RFC3339Nano))
+					for _, metric := range []struct {
+						name, status string
+						count        int
+						ids          []string
+					}{
+						{"tasks", "done", counts.Tasks["done"], taskIDs},
+						{"approval", "on_time", counts.Approval["on_time"], pieceIDs},
+						{"publication", "on_time", counts.Publication["on_time"], pieceIDs},
+					} {
+						if metric.count != len(tc.positions) {
+							t.Errorf("%s count = %d, want %d", metric.name, metric.count, len(tc.positions))
+						}
+						query.Set("metric", metric.name)
+						query.Set("status", metric.status)
+						var records page[dashboardRecord]
+						request(t, "/records", "manager", query, http.StatusOK, &records)
+						var got, want []string
+						for _, record := range records.Items {
+							got = append(got, record.ID)
+						}
+						for _, i := range tc.positions {
+							want = append(want, metric.ids[i])
+						}
+						slices.Sort(got)
+						slices.Sort(want)
+						if !slices.Equal(got, want) || records.NextCursor != "" {
+							t.Errorf("%s IDs = %v with cursor %q, want %v", metric.name, got, records.NextCursor, want)
+						}
+					}
+				})
+			}
+		}
+	})
 
 	t.Run("asOf drives overdue classification", func(t *testing.T) {
 		var counts summary
