@@ -74,6 +74,8 @@ func Register(route func(string, func(http.ResponseWriter, *http.Request, actor)
 		s.reviewAccess = accesses[0]
 	}
 	route("GET /api/staff/members", s.read(s.members))
+	route("GET /api/staff/dashboard", s.read(s.dashboard))
+	route("GET /api/staff/dashboard/records", s.read(s.dashboardRecords))
 	route("GET /api/staff/clients", s.read(s.clients))
 	route("GET /api/staff/clients/{clientId}", s.read(s.clientDetails))
 	route("POST /api/staff/clients", s.write(201, manager, s.createClient))

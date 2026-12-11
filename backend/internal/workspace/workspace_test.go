@@ -50,11 +50,14 @@ func TestWorkspaceJourneys(t *testing.T) {
 		}
 	}
 	routes := http.NewServeMux()
+	store := &identity.Store{Client: conn, Database: db}
+	worker, access := releasePreviewFixture(t, store)
 	Register(func(pattern string, operation func(http.ResponseWriter, *http.Request, actor)) {
 		routes.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			operation(w, r.WithContext(ctx), actors[r.Header.Get("Test-Actor")])
 		})
-	}, &identity.Store{Client: conn, Database: db}, map[string]string{"agency": "drive-a"})
+	}, store, worker.driveBindings, access)
+	RegisterCustomerReviews(routes, store, access)
 	request := func(method, path, user, key, payload string, want int) map[string]any {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/staff"+path, strings.NewReader(payload))
@@ -130,7 +133,8 @@ func TestWorkspaceJourneys(t *testing.T) {
 	}
 	request("GET", "/audit", "worker", "", "", 403)
 
-	testContentJourney(t, request, clientID)
+	pieceID, versionID, preparationID := testContentJourney(t, request, clientID)
+	testReviewedMilestone(t, ctx, worker, access, routes, request, clientID, pieceID, versionID, preparationID)
 
 	if err := db.RunCommand(ctx, bson.D{{Key: "collMod", Value: "audit"}, {Key: "validator", Value: bson.M{
 		"recordType": bson.M{"$ne": "client"},
@@ -186,7 +190,7 @@ func checkAssignmentWriteConflict(t *testing.T, ctx context.Context, store *iden
 	}
 }
 
-func testContentJourney(t *testing.T, request func(method, path, user, key, payload string, want int) map[string]any, clientID string) {
+func testContentJourney(t *testing.T, request func(method, path, user, key, payload string, want int) map[string]any, clientID string) (string, string, string) {
 	t.Helper()
 	input := `{"title":"Social post","clientId":"` + clientID + `","approvalDueAt":"2027-01-10T11:00:00Z","publishingDueAt":"2027-01-10T12:00:00Z"}`
 	request("POST", "/content", "worker", "contributor-create", input, 403)
@@ -262,4 +266,5 @@ func testContentJourney(t *testing.T, request func(method, path, user, key, payl
 	}
 	request("GET", piecePath, "worker", "", "", 404)
 	request("PATCH", piecePath+"/stage", "worker", "move", `{"version":4,"stage":"scheduled"}`, 404)
+	return contentID, submittedID, prep["id"].(string)
 }
