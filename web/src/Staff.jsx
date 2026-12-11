@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import ContentBoard from './Content.jsx'
+import { StaffPreviewQueue } from './PreviewQueue.jsx'
 import {
   Board, BoardDetail, DateTimeField, Field, LoadState, SaveForm, Select, Timestamp,
   readLocalDate, segment, useApi, useLoad,
@@ -346,6 +347,8 @@ export default function Staff({ membership, getToken }) {
       {tabs.map(name => <button type="button" key={name}
         aria-pressed={view === name} onClick={() => { if (view !== name) navigate(name) }}>{views[name]}</button>)}
     </nav>
+    {manager && <StaffPreviewQueue key={membership.agencyId + ':' + membership.userId} api={api}
+      visible={view === 'content'} refresh={contentRefresh} />}
     {view === 'clients' ? <Clients api={api} /> :
       view === 'audit' ? <Audit api={api} /> :
       view === 'content' ? <ContentBoard api={api} manager={manager} id={id} refresh={contentRefresh}

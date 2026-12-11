@@ -5,6 +5,7 @@ x-backend: &backend
     MONGO_DATABASE: agency_workspace
     AUTH0_ISSUER: ${AUTH0_ISSUER:-}
     AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:-}
+    MEDIA_DRIVE_BINDINGS: ${MEDIA_DRIVE_BINDINGS:-}
     DEMO_MANAGER_SUB: ${DEMO_MANAGER_SUB:-}
     DEMO_CONTRIBUTOR_SUB: ${DEMO_CONTRIBUTOR_SUB:-}
     DEMO_OTHER_MANAGER_SUB: ${DEMO_OTHER_MANAGER_SUB:-}
@@ -30,6 +31,7 @@ services:
     command: ["mongosh", "--host", "mongo", "--quiet", "/mongo-init.js"]
   api:
     <<: *backend
+    networks: [default, preview]
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
       interval: 2s
@@ -38,6 +40,48 @@ services:
     depends_on:
       mongo-init:
         condition: service_completed_successfully
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${PREVIEW_STORAGE_ACCESS_KEY:-agency-local}
+      AWS_SECRET_ACCESS_KEY: ${PREVIEW_STORAGE_SECRET_KEY:-agency-local-only}
+      S3_BUCKET: ${PREVIEW_STORAGE_BUCKET:-agency-previews}
+    volumes:
+      - preview-data:/data
+    networks: [preview]
+  preview-worker:
+    build:
+      context: ./backend
+      target: preview-worker
+    environment:
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DATABASE: agency_workspace
+      MEDIA_DRIVE_BINDINGS: ${MEDIA_DRIVE_BINDINGS:-}
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/google-drive.json
+      PREVIEW_STORAGE_ENDPOINT: http://seaweedfs:8333
+      PREVIEW_STORAGE_BUCKET: ${PREVIEW_STORAGE_BUCKET:-agency-previews}
+      PREVIEW_STORAGE_ACCESS_KEY: ${PREVIEW_STORAGE_ACCESS_KEY:-agency-local}
+      PREVIEW_STORAGE_SECRET_KEY: ${PREVIEW_STORAGE_SECRET_KEY:-agency-local-only}
+    user: "${PREVIEW_WORKER_UID:-65534}:${PREVIEW_WORKER_GID:-65534}"
+    volumes:
+      - type: bind
+        source: ${GOOGLE_DRIVE_CREDENTIALS_FILE:-/dev/null}
+        target: /run/secrets/google-drive.json
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [default, preview]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
+      interval: 2s
+      timeout: 4s
+      retries: 45
+    depends_on:
+      api:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_started
   web:
     build: ./web
     environment:
@@ -66,3 +110,8 @@ services:
 
 volumes:
   mongo-data:
+  preview-data:
+
+networks:
+  preview:
+    internal: true

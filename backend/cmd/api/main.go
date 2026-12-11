@@ -59,7 +59,11 @@ func main() {
 		router.HandleFunc(pattern, staffHandler(issuer, verify, store.Membership, handle))
 	}
 	registerStaff("GET /api/staff/me", respondMembership)
-	workspace.Register(registerStaff, store)
+	bindings, err := workspace.DriveBindings()
+	if err != nil {
+		log.Fatal(err)
+	}
+	workspace.Register(registerStaff, store, bindings)
 	server := &http.Server{Addr: ":8080", Handler: router, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
