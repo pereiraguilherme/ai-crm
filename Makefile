@@ -1,5 +1,7 @@
 .DEFAULT_GOAL := help
 
+export COMPOSE_PROJECT_NAME := ai-crm
+
 .PHONY: help up down ps logs seed test integration-test
 
 help:
