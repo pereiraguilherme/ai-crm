@@ -68,8 +68,11 @@ func list[T listItem](ctx context.Context, r *http.Request, c *mongo.Collection,
 	return result, nil
 }
 
-func Register(route func(string, func(http.ResponseWriter, *http.Request, actor)), store *identity.Store, bindings map[string]string) {
+func Register(route func(string, func(http.ResponseWriter, *http.Request, actor)), store *identity.Store, bindings map[string]string, accesses ...*reviewAccess) {
 	s := service{store: store, driveBindings: bindings}
+	if len(accesses) > 0 {
+		s.reviewAccess = accesses[0]
+	}
 	route("GET /api/staff/members", s.read(s.members))
 	route("GET /api/staff/clients", s.read(s.clients))
 	route("GET /api/staff/clients/{clientId}", s.read(s.clientDetails))
@@ -84,6 +87,7 @@ func Register(route func(string, func(http.ResponseWriter, *http.Request, actor)
 	s.registerTasks(route)
 	s.registerContent(route)
 	s.registerPreparations(route)
+	s.registerStaffReviews(route)
 }
 
 func (s service) members(ctx context.Context, r *http.Request, a actor) (any, error) {

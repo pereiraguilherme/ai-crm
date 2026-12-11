@@ -29,6 +29,10 @@ type Creative struct {
 }
 
 type content struct {
+	ReviewID           string     `bson:"reviewId,omitempty" json:"-"`
+	ReviewExpiresAt    *time.Time `bson:"reviewExpiresAt,omitempty" json:"-"`
+	ApprovalVersionID  string     `bson:"approvalVersionId,omitempty" json:"-"`
+	ApprovedAt         *time.Time `bson:"approvedAt,omitempty" json:"approvedAt,omitempty"`
 	Creative           `bson:",inline"`
 	ID                 string     `bson:"_id" json:"id"`
 	AgencyID           string     `bson:"agencyId" json:"-"`

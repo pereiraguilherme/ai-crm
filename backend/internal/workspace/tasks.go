@@ -15,20 +15,23 @@ import (
 )
 
 type task struct {
-	ID              string     `bson:"_id" json:"id"`
-	AgencyID        string     `bson:"agencyId" json:"-"`
-	Title           string     `bson:"title" json:"title"`
-	Instructions    string     `bson:"instructions" json:"instructions"`
-	Links           []string   `bson:"links" json:"links"`
-	Status          string     `bson:"status" json:"status"`
-	Kind            string     `bson:"kind" json:"kind"`
-	ClientID        string     `bson:"clientId" json:"clientId,omitempty"`
-	AssigneeID      string     `bson:"assigneeId" json:"assigneeId,omitempty"`
-	DueAt           *time.Time `bson:"dueAt" json:"dueAt"`
-	BriefRevisionID string     `bson:"briefRevisionId" json:"briefRevisionId,omitempty"`
-	ContentIDs      []string   `bson:"contentIds,omitempty" json:"contentIds,omitempty"`
-	CompletedAt     *time.Time `bson:"completedAt" json:"completedAt,omitempty"`
-	Version         int        `bson:"version" json:"version"`
+	ReviewVersionID  string     `bson:"reviewVersionId,omitempty" json:"reviewVersionId,omitempty"`
+	ReviewDecisionID string     `bson:"reviewDecisionId,omitempty" json:"reviewDecisionId,omitempty"`
+	ReviewFeedback   string     `bson:"reviewFeedback,omitempty" json:"reviewFeedback,omitempty"`
+	ID               string     `bson:"_id" json:"id"`
+	AgencyID         string     `bson:"agencyId" json:"-"`
+	Title            string     `bson:"title" json:"title"`
+	Instructions     string     `bson:"instructions" json:"instructions"`
+	Links            []string   `bson:"links" json:"links"`
+	Status           string     `bson:"status" json:"status"`
+	Kind             string     `bson:"kind" json:"kind"`
+	ClientID         string     `bson:"clientId" json:"clientId,omitempty"`
+	AssigneeID       string     `bson:"assigneeId" json:"assigneeId,omitempty"`
+	DueAt            *time.Time `bson:"dueAt" json:"dueAt"`
+	BriefRevisionID  string     `bson:"briefRevisionId" json:"briefRevisionId,omitempty"`
+	ContentIDs       []string   `bson:"contentIds,omitempty" json:"contentIds,omitempty"`
+	CompletedAt      *time.Time `bson:"completedAt" json:"completedAt,omitempty"`
+	Version          int        `bson:"version" json:"version"`
 }
 
 func (t task) identifier() string { return t.ID }

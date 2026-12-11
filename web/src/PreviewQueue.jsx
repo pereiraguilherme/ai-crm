@@ -1,4 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import ReviewSharing from './ReviewSharing.jsx'
+import { expiryDeadline } from './serverClock.js'
 import { LoadState, Select, Timestamp, segment, useLoad } from './StaffUI.jsx'
 
 const pollInterval = 2000
@@ -44,7 +46,7 @@ function PreparationResult({ result, titles, clientName, pollError }) {
   </section>
 }
 
-export default function PreviewQueue({ api, clients, clientNames, refresh }) {
+export default function PreviewQueue({ api, clients, clientNames, refresh, onShared }) {
   const [clientId, setClientId] = useState('')
   const [selection, setSelection] = useState(new Map())
   const [job, setJob] = useState(null)
@@ -78,9 +80,11 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
 
     async function poll() {
       try {
-        const updated = await api('/preparations/' + segment(id), { signal: controller.signal })
+        const { record: updated, clockOffset } = await api('/preparations/' + segment(id), {
+          signal: controller.signal, withClock: true,
+        })
         if (controller.signal.aborted) return
-        setJob(current => current?.result.id === id ? { ...current, result: updated } : current)
+        setJob(current => current?.result.id === id ? { ...current, result: updated, clockOffset } : current)
         setPollError(null)
         if (!isActive(updated.status)) return
       } catch (error) {
@@ -98,17 +102,16 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
     }
   }, [api, id, active])
 
-  const expiresAt = result?.expiresAt
+  const deadline = expiryDeadline(result?.expiresAt, job?.clockOffset)
   const canExpire = ['ready', 'partial', 'failed'].includes(result?.status)
   useEffect(() => {
-    const expiry = Date.parse(expiresAt)
-    if (!canExpire || !Number.isFinite(expiry)) return
+    if (!canExpire || !Number.isFinite(deadline)) return
     const timer = setTimeout(() => {
       setJob(current => current?.result.id === id
         ? { ...current, result: { ...current.result, status: 'expired' } } : current)
-    }, Math.max(0, expiry - Date.now()))
+    }, Math.max(0, deadline - performance.now()))
     return () => clearTimeout(timer)
-  }, [id, expiresAt, canExpire])
+  }, [id, deadline, canExpire])
 
   async function prepare(event) {
     event.preventDefault()
@@ -120,9 +123,9 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
     // The staff client keys write retries by body, so preserve a stable order.
     const versionIds = [...titles.keys()].sort()
     try {
-      const { record, acknowledge } = await api('/preparations', { method: 'POST', body: JSON.stringify({ versionIds }) })
+      const { record, clockOffset, acknowledge } = await api('/preparations', { method: 'POST', body: JSON.stringify({ versionIds }) })
       if (mounted.current) {
-        setJob({ result: record, titles })
+        setJob({ result: record, titles, clockOffset })
         setPollError(null)
         acknowledge()
       }
@@ -180,13 +183,15 @@ export default function PreviewQueue({ api, clients, clientNames, refresh }) {
     </form>
     {result && <PreparationResult result={result} titles={job.titles}
       clientName={clientNames.get(result.clientId) ?? result.clientId} pollError={pollError} />}
+    {clientId && <ReviewSharing key={clientId} api={api} clientId={clientId}
+      preparation={result?.clientId === clientId ? result : null} titles={job?.titles} onShared={onShared} />}
   </details>
 }
 
-export function StaffPreviewQueue({ api, visible, refresh }) {
+export function StaffPreviewQueue({ api, visible, refresh, onShared }) {
   const clients = useLoad(api, visible ? '/clients' : null, true)
   const clientNames = new Map(clients.items.map(client => [client.id, client.name]))
   return <div hidden={!visible}>
-    <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} />
+    <PreviewQueue api={api} clients={clients} clientNames={clientNames} refresh={refresh} onShared={onShared} />
   </div>
 }

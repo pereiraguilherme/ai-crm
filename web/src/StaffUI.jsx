@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { serverClockOffset } from './serverClock.js'
 
 export const segment = encodeURIComponent
 
@@ -12,11 +13,15 @@ async function requestStaff(getToken, path, method, body, signal, key) {
     },
     body,
   })
+  const receivedAt = performance.now()
   const data = await response.json().catch(error => {
     if (response.ok) throw error
     return {}
   })
-  if (response.ok) return data
+  if (response.ok) {
+    const clockOffset = serverClockOffset(data?.serverTime, response.headers.get('Date'), receivedAt)
+    return { record: data, clockOffset }
+  }
   const code = data?.error?.code ?? data?.code ?? data?.error
   const failure = new Error(
     response.status === 404 || response.status === 403 ? 'This record or action is unavailable to your account.' :
@@ -37,8 +42,11 @@ async function writeStorageKey(agencyId, userId, method, path, body) {
 
 export function useApi(getToken, agencyId, userId, changed) {
   const writes = useRef(new Map())
-  return useCallback(async (path, { method = 'GET', body, signal } = {}) => {
-    if (method === 'GET') return requestStaff(getToken, path, method, body, signal)
+  return useCallback(async (path, { method = 'GET', body, signal, withClock = false } = {}) => {
+    if (method === 'GET') {
+      const result = await requestStaff(getToken, path, method, body, signal)
+      return withClock ? result : result.record
+    }
 
     const storageKey = await writeStorageKey(agencyId, userId, method, path, body)
     let pending = writes.current.get(storageKey)
@@ -57,9 +65,9 @@ export function useApi(getToken, agencyId, userId, changed) {
       pending.request = null
       changed?.(path)
     })
-    const record = await pending.request
+    const result = await pending.request
     // A form that was closed during the write can retry with the same key.
-    return { record, acknowledge: () => {
+    return { ...result, acknowledge: () => {
       if (writes.current.get(storageKey) !== pending) return
       writes.current.delete(storageKey)
       try {
@@ -76,19 +84,19 @@ export function useLoad(api, path, paginate = false, refresh = 0) {
   const [result, setResult] = useState({})
   const request = useRef(null)
 
-  const load = useCallback(async (cursor, previous = []) => {
+  const load = useCallback(async (cursor, previous = [], previousClock) => {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
-    setResult({ path, attempt, refresh, loading: true, items: previous, cursor })
+    setResult({ path, attempt, refresh, loading: true, items: previous, cursor, clockOffset: previousClock })
     try {
       const url = cursor ? path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ cursor }) : path
-      const data = await api(url, { signal: controller.signal })
+      const { record: data, clockOffset } = await api(url, { signal: controller.signal, withClock: true })
       if (!controller.signal.aborted) {
-        setResult({ path, attempt, refresh, data, items: paginate ? [...previous, ...data.items] : [], cursor: data.nextCursor })
+        setResult({ path, attempt, refresh, data, clockOffset: clockOffset ?? previousClock, items: paginate ? [...previous, ...data.items] : [], cursor: data.nextCursor })
       }
     } catch (error) {
-      if (!controller.signal.aborted) setResult({ path, attempt, refresh, error, items: previous, cursor })
+      if (!controller.signal.aborted) setResult({ path, attempt, refresh, error, items: previous, cursor, clockOffset: previousClock })
     }
   }, [api, path, paginate, attempt, refresh])
 
@@ -102,7 +110,7 @@ export function useLoad(api, path, paginate = false, refresh = 0) {
   return {
     ...current,
     reload: () => setAttempt(value => value + 1),
-    more: () => load(current.cursor, current.items),
+    more: () => load(current.cursor, current.items, current.clockOffset),
   }
 }
 

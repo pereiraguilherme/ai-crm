@@ -24,6 +24,7 @@ type actor = identity.Membership
 type service struct {
 	store         *identity.Store
 	driveBindings map[string]string
+	reviewAccess  *reviewAccess
 }
 
 type problem struct {
@@ -70,6 +71,8 @@ func EnsureIndexes(ctx context.Context, db *mongo.Database) error {
 		{"content", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}}, false},
 		{"preparations", bson.D{{Key: "status", Value: 1}, {Key: "availableAt", Value: 1}, {Key: "leaseUntil", Value: 1}}, false},
 		{"preparations", bson.D{{Key: "status", Value: 1}, {Key: "expiresAt", Value: 1}, {Key: "retainedUntil", Value: 1}}, false},
+		{"reviews", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}}, false},
+		{"review_decisions", bson.D{{Key: "reviewId", Value: 1}, {Key: "contentId", Value: 1}}, true},
 		{"preview_objects", bson.D{{Key: "preparationId", Value: 1}}, false},
 		{"content_versions", bson.D{{Key: "agencyId", Value: 1}, {Key: "contentId", Value: 1}}, false},
 		{"task_comments", bson.D{{Key: "agencyId", Value: 1}, {Key: "taskId", Value: 1}}, false},
@@ -84,6 +87,12 @@ func EnsureIndexes(ctx context.Context, db *mongo.Database) error {
 	}
 	_, err := db.Collection("preview_objects").Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "orphaned", Value: 1}}, Options: options.Index().SetSparse(true),
+	})
+	if err != nil {
+		return err
+	}
+	_, err = db.Collection("review_sessions").Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "expiresAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0),
 	})
 	return err
 }
