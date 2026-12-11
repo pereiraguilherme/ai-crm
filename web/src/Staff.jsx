@@ -338,24 +338,38 @@ function Audit({ api }) {
 export default function Staff({ membership, getToken }) {
   const [taskRefresh, setTaskRefresh] = useState(0)
   const [contentRefresh, setContentRefresh] = useState(0)
+  const [clientRefresh, setClientRefresh] = useState(0)
   const changed = useCallback(path => {
     if (/^\/tasks(?:\/[^/]+)?$/.test(path)) setTaskRefresh(value => value + 1)
     if (/^\/content(?:\/|$)/.test(path)) setContentRefresh(value => value + 1)
+    if (/^\/clients(?:\/[^/]+)?$/.test(path)) setClientRefresh(value => value + 1)
   }, [])
   const api = useApi(getToken, membership.agencyId, membership.userId, changed)
   const manager = membership.role === 'manager'
   const [route, navigate] = useWorkspaceRoute()
   const tabs = manager ? Object.keys(views) : ['tasks', 'content']
   const view = tabs.includes(route.view) ? route.view : 'tasks'
+  const dashboardVisible = view === 'dashboard'
+  const workspace = membership.agencyId + ':' + membership.userId
+  const [dashboardVisitedBy, setDashboardVisitedBy] = useState(null)
+  useEffect(() => {
+    if (dashboardVisible) setDashboardVisitedBy(workspace)
+  }, [dashboardVisible, workspace])
+
   const id = route.view === view && (manager || route.id !== '') ? route.id : null
   return <div className="staff">
     <nav aria-label="Workspace sections" className="row">
       {tabs.map(name => <button type="button" key={name}
         aria-pressed={view === name} onClick={() => { if (view !== name) navigate(name) }}>{views[name]}</button>)}
     </nav>
-    {manager && <StaffPreviewQueue key={membership.agencyId + ':' + membership.userId} api={api}
+    {manager && <StaffPreviewQueue key={workspace} api={api}
       visible={view === 'content'} refresh={contentRefresh} onShared={() => setContentRefresh(value => value + 1)} />}
-    {view === 'dashboard' ? <Dashboard api={api} recordUrl={workspaceUrl} navigate={navigate} /> :
+    {manager && (dashboardVisible || dashboardVisitedBy === workspace) &&
+      <div key={'dashboard:' + workspace} hidden={!dashboardVisible}>
+        <Dashboard api={api} recordUrl={workspaceUrl} navigate={navigate}
+          refresh={taskRefresh + contentRefresh} clientRefresh={clientRefresh} />
+      </div>}
+    {dashboardVisible ? null :
       view === 'clients' ? <Clients api={api} /> :
       view === 'audit' ? <Audit api={api} /> :
       view === 'content' ? <ContentBoard api={api} manager={manager} id={id} refresh={contentRefresh}

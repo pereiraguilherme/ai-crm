@@ -11,6 +11,7 @@ const metrics = {
 
 function DashboardFilters({ clients, timeZone, changeFilters }) {
   const [start, setStart] = useState('')
+  const [client, setClient] = useState(null)
 
   function apply(event) {
     event.preventDefault()
@@ -19,11 +20,17 @@ function DashboardFilters({ clients, timeZone, changeFilters }) {
 
   return <form className="dashboard-filters" onSubmit={apply} onReset={() => {
     setStart('')
+    setClient(null)
     changeFilters([['mode', 'due']])
   }}>
     <div className="dashboard-filter-fields">
-      <Select name="clientId" label="Client" defaultValue="">
+      <Select name="clientId" label="Client" value={client?.id ?? ''} onChange={event => {
+        const { value, selectedOptions } = event.currentTarget
+        setClient(value ? { id: value, name: selectedOptions[0].textContent } : null)
+      }}>
         <option value="">All clients</option>
+        {client && !clients.items.some(item => item.id === client.id) &&
+          <option value={client.id}>{client.name}</option>}
         {clients.items.map(client => <option key={client.id} value={client.id}>{client.name}</option>)}
       </Select>
       <Select name="mode" label="Date mode" defaultValue="due">
@@ -124,11 +131,11 @@ function DashboardSummary({ api, filters, summary, clients, recordUrl, navigate 
   </>
 }
 
-export default function Dashboard({ api, recordUrl, navigate }) {
+export default function Dashboard({ api, recordUrl, navigate, refresh, clientRefresh }) {
   const [timeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
   const [filters, setFilters] = useState(() => new URLSearchParams({ mode: 'due', timeZone }).toString())
-  const clients = useLoad(api, '/clients', true)
-  const summary = useLoad(api, '/dashboard?' + filters)
+  const clients = useLoad(api, '/clients', true, clientRefresh)
+  const summary = useLoad(api, '/dashboard?' + filters, false, refresh)
 
   function changeFilters(entries) {
     const params = new URLSearchParams(entries)
