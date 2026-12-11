@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Auth0Provider, useAuth0 } from '@auth0/auth0-react'
+import Staff from './Staff.jsx'
 import './styles.css'
 
 const { VITE_AUTH0_DOMAIN: domain, VITE_AUTH0_CLIENT_ID: clientId, VITE_AUTH0_AUDIENCE: audience } = import.meta.env
@@ -71,6 +72,7 @@ function Workspace() {
       )}
       <button onClick={() => logout({ logoutParams: { returnTo: window.location.origin } })
         .catch(() => setMessage('Unable to sign out. Try again.'))}>Sign out</button>
+      {membership && <Staff membership={membership} getToken={getAccessTokenSilently} />}
     </>
   )
 }

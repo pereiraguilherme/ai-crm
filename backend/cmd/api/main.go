@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ai-crm/backend/internal/identity"
+	"ai-crm/backend/internal/workspace"
 
 	"github.com/auth0/go-jwt-middleware/v2/jwks"
 	"github.com/auth0/go-jwt-middleware/v2/validator"
@@ -28,6 +29,9 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	err = store.EnsureIndexes(ctx)
+	if err == nil {
+		err = workspace.EnsureIndexes(ctx, store.Database)
+	}
 	cancel()
 	if err != nil {
 		log.Fatalf("initialize staff indexes: %v", err)
@@ -51,7 +55,11 @@ func main() {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	router.HandleFunc("GET /api/staff/me", membershipHandler(issuer, verify, store.Membership))
+	registerStaff := func(pattern string, handle func(http.ResponseWriter, *http.Request, identity.Membership)) {
+		router.HandleFunc(pattern, staffHandler(issuer, verify, store.Membership, handle))
+	}
+	registerStaff("GET /api/staff/me", respondMembership)
+	workspace.Register(registerStaff, store)
 	server := &http.Server{Addr: ":8080", Handler: router, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
@@ -90,6 +98,14 @@ func tokenVerifier(issuer, audience string, keyFunc func(context.Context) (any, 
 }
 
 func membershipHandler(issuer string, verify verifySubject, lookup findMembership) http.HandlerFunc {
+	return staffHandler(issuer, verify, lookup, respondMembership)
+}
+
+func respondMembership(w http.ResponseWriter, _ *http.Request, member identity.Membership) {
+	writeJSON(w, http.StatusOK, member)
+}
+
+func staffHandler(issuer string, verify verifySubject, lookup findMembership, handle func(http.ResponseWriter, *http.Request, identity.Membership)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		parts := strings.Fields(r.Header.Get("Authorization"))
@@ -113,7 +129,7 @@ func membershipHandler(issuer string, verify verifySubject, lookup findMembershi
 			writeJSON(w, 503, map[string]string{"code": "membership_unavailable"})
 			return
 		}
-		writeJSON(w, 200, member)
+		handle(w, r.WithContext(ctx), member)
 	}
 }
 
