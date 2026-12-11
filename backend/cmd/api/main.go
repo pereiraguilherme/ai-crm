@@ -27,7 +27,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	err = store.EnsureIndexes(ctx)
 	if err == nil {
 		err = workspace.EnsureIndexes(ctx, store.Database)
