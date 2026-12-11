@@ -1,6 +1,6 @@
 # PR 2 — Web identity and tenant operation contract
 
-PR 2 delivers React staff sign-in through Auth0, current membership lookup in Go, and a local React, Go, and MongoDB bootstrap. The endpoint names, response fields, status codes, and fixture layout below are proposed PR 2 decisions.
+Production staff sign-in uses Auth0, current membership lookup in Go, and a local React, Go, and MongoDB bootstrap. For local demos, `make up` enables a development-only manager session and seeds the sample workspace automatically. No Auth0 account or configuration is needed locally. Set `DEV_AUTH=false` to use Auth0. Never enable development authentication in a public deployment.
 
 ## Auth0 subject binding
 
@@ -24,7 +24,7 @@ Bind each staff user to a unique `(issuer, subject)` pair. Bootstrap creates the
 
 ## Bootstrap and health
 
-`make up` starts React, Go, and a single-node MongoDB replica set with a named volume. `make seed` provisions stable fixture IDs for two agencies, with a manager and contributor in the first agency and a manager in the second. Read the three Auth0 subjects from local configuration. Validate all bindings before writing, reject duplicates or conflicting existing bindings, and make repeat runs reuse the same fixture records.
+`make up` starts React, Go, and a single-node MongoDB replica set with a named volume, then seeds the local demo workspace. `make seed` can be rerun safely. In development-auth mode, the workspace opens as the demo manager. With `DEV_AUTH=false`, seed the manager, contributor, and second manager using their Auth0 subjects before signing in.
 
 | Endpoint | Behavior |
 | --- | --- |

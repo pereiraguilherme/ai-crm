@@ -20,8 +20,10 @@ func main() {
 	if err := store.EnsureIndexes(ctx); err != nil {
 		log.Fatal(err)
 	}
-	if err := store.Seed(ctx, os.Getenv("AUTH0_ISSUER")); err != nil {
-		log.Fatal(err)
+	if os.Getenv("DEV_AUTH") != "true" {
+		if err := store.Seed(ctx, os.Getenv("AUTH0_ISSUER")); err != nil {
+			log.Fatal(err)
+		}
 	}
 	if err := workspace.EnsureIndexes(ctx, store.Database); err != nil {
 		log.Fatal(err)

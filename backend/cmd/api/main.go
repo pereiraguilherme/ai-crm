@@ -37,8 +37,13 @@ func main() {
 		log.Fatalf("initialize staff indexes: %v", err)
 	}
 
+	devAuth := os.Getenv("DEV_AUTH") == "true"
 	issuer, audience := os.Getenv("AUTH0_ISSUER"), os.Getenv("AUTH0_AUDIENCE")
 	verify, err := newVerifier(issuer, audience)
+	if devAuth {
+		verify = developmentTokenSubject
+		err = nil
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -56,7 +61,11 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 	})
 	registerStaff := func(pattern string, handle func(http.ResponseWriter, *http.Request, identity.Membership)) {
-		router.HandleFunc(pattern, staffHandler(issuer, verify, store.Membership, handle))
+		lookup := findMembership(store.Membership)
+		if devAuth {
+			lookup = developmentMembership
+		}
+		router.HandleFunc(pattern, staffHandler(issuer, verify, lookup, handle))
 	}
 	registerStaff("GET /api/staff/me", respondMembership)
 	bindings, err := workspace.DriveBindings()
@@ -71,6 +80,28 @@ func main() {
 	workspace.RegisterCustomerReviews(router, store, reviewAccess)
 	server := &http.Server{Addr: ":8080", Handler: router, ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())
+}
+
+func developmentTokenSubject(_ context.Context, token string) (string, error) {
+	switch token {
+	case "local-demo-manager":
+		return token, nil
+	case "local-demo-contributor":
+		return token, nil
+	default:
+		return "", errors.New("invalid local demo token")
+	}
+}
+
+func developmentMembership(_ context.Context, _ string, subject string) (identity.Membership, error) {
+	switch subject {
+	case "local-demo-manager":
+		return identity.Membership{UserID: "demo-manager", AgencyID: "demo-agency", Role: "manager", Active: true}, nil
+	case "local-demo-contributor":
+		return identity.Membership{UserID: "demo-contributor", AgencyID: "demo-agency", Role: "contributor", Active: true}, nil
+	default:
+		return identity.Membership{}, mongo.ErrNoDocuments
+	}
 }
 
 func newVerifier(issuer, audience string) (verifySubject, error) {
