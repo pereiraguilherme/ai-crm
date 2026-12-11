@@ -96,7 +96,7 @@ func TestWorkspaceJourneys(t *testing.T) {
 		t.Fatalf("assigned task context missing: %#v", found)
 	}
 	request("PATCH", taskPath, "worker", "protected", `{"version":1,"dueAt":null}`, 403)
-	request("PATCH", taskPath, "worker", "bad-link", `{"version":1,"contentIds":["ignored"]}`, 400)
+	request("PATCH", taskPath, "worker", "bad-link", `{"version":1,"contentIds":["ignored"]}`, 403)
 	request("PATCH", clientPath+"/visual-identity", "worker", "brand", `{"version":1,"visualIdentity":"Brand blue"}`, 200)
 	request("POST", clientPath+"/brief/revisions", "manager", "brief-2", `{"version":1,"body":"Second brief"}`, 201)
 	retained := request("GET", taskPath, "worker", "", "", 200)
@@ -129,6 +129,8 @@ func TestWorkspaceJourneys(t *testing.T) {
 		t.Fatalf("expected one audit entry per successful task mutation: %#v", audit)
 	}
 	request("GET", "/audit", "worker", "", "", 403)
+
+	testContentJourney(t, request, clientID)
 
 	if err := db.RunCommand(ctx, bson.D{{Key: "collMod", Value: "audit"}, {Key: "validator", Value: bson.M{
 		"recordType": bson.M{"$ne": "client"},
@@ -182,4 +184,69 @@ func checkAssignmentWriteConflict(t *testing.T, ctx context.Context, store *iden
 	if _, err := s.collection("tasks").UpdateByID(ctx, taskID, bson.M{"$set": bson.M{"assigneeId": contributor.UserID}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func testContentJourney(t *testing.T, request func(method, path, user, key, payload string, want int) map[string]any, clientID string) {
+	t.Helper()
+	input := `{"title":"Social post","clientId":"` + clientID + `","approvalDueAt":"2027-01-10T11:00:00Z","publishingDueAt":"2027-01-10T12:00:00Z"}`
+	request("POST", "/content", "worker", "contributor-create", input, 403)
+	request("POST", "/content", "manager", "missing-deadlines", `{"title":"Social post","clientId":"`+clientID+`"}`, 400)
+	request("POST", "/content", "manager", "reversed-deadlines", strings.Replace(input, "T12:00", "T10:00", 1), 400)
+	submillisecond := strings.ReplaceAll(input, "T11:00:00Z", "T11:00:00.0009Z")
+	submillisecond = strings.ReplaceAll(submillisecond, "T12:00:00Z", "T11:00:00.0001Z")
+	request("POST", "/content", "manager", "reversed-precision", submillisecond, 400)
+	piece := request("POST", "/content", "manager", "piece", input, 201)
+	contentID := piece["id"].(string)
+	piecePath := "/content/" + contentID
+	if piece["title"] != "Social post" || piece["stage"] != "draft" {
+		t.Fatalf("creative fields missing from created card: %#v", piece)
+	}
+	request("GET", piecePath, "other", "", "", 404)
+	request("GET", piecePath, "worker", "", "", 404)
+	request("GET", "/content?limit=0", "worker", "", "", 400)
+	otherClient := request("POST", "/clients", "manager", "second-content-client", `{"name":"Other brand"}`, 201)
+	otherClientID := otherClient["id"].(string)
+	request("POST", "/tasks", "manager", "cross-client-link", `{"kind":"customer","title":"Invalid link","clientId":"`+otherClientID+`","assigneeId":"worker","contentIds":["`+contentID+`"]}`, 400)
+	request("POST", "/content", "manager", "private-piece", strings.Replace(input, "T12:00", "T11:00", 1), 201)
+	link := request("POST", "/tasks", "manager", "linked-task", `{"kind":"customer","title":"Produce post","clientId":"`+clientID+`","assigneeId":"worker","contentIds":["`+contentID+`"]}`, 201)
+	linkPath := "/tasks/" + link["id"].(string)
+	request("PATCH", linkPath, "worker", "relink", `{"version":1,"contentIds":[]}`, 403)
+	if got := len(request("GET", "/content", "worker", "", "", 200)["items"].([]any)); got != 1 {
+		t.Fatalf("expected one authorized content card, got %d", got)
+	}
+	scopedPage := request("GET", "/content?cursor=ffffffffffffffffffffffff", "worker", "", "", 200)
+	items := scopedPage["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != contentID {
+		t.Fatalf("cursor bypassed content scope: %#v", scopedPage)
+	}
+	request("PATCH", piecePath, "worker", "deadline", `{"version":1,"approvalDueAt":"2027-01-10T11:00:00Z"}`, 403)
+	request("PATCH", piecePath, "worker", "deadline-capitalized", `{"version":1,"ApprovalDueAt":"2027-01-10T11:00:00Z"}`, 403)
+	request("PATCH", piecePath, "manager", "deadline-reverse", `{"version":1,"publishingDueAt":"2027-01-10T10:00:00Z"}`, 400)
+	request("PATCH", piecePath, "worker", "draft", `{"version":1,"caption":"First caption","media":[{"driveFileId":"file-a","driveVersion":"20","name":"a.png"}]}`, 200)
+	submission := request("POST", piecePath+"/versions", "worker", "submit", `{"version":2}`, 201)
+	if submission["content"].(map[string]any)["submittedVersionId"] == "" {
+		t.Fatal("submission did not update the content's current version")
+	}
+	request("PATCH", piecePath, "worker", "draft-again", `{"version":3,"caption":"Second caption"}`, 200)
+	versions := request("GET", piecePath+"/versions", "worker", "", "", 200)["items"].([]any)
+	if len(versions) != 1 {
+		t.Fatalf("expected one submitted version: %#v", versions)
+	}
+	versionCreative := versions[0].(map[string]any)["creative"].(map[string]any)
+	if versionCreative["caption"] != "First caption" || versionCreative["media"].([]any)[0].(map[string]any)["driveVersion"] != "20" {
+		t.Fatalf("submitted version was not preserved: %#v", versions)
+	}
+	request("PATCH", piecePath+"/stage", "worker", "move", `{"version":4,"stage":"scheduled"}`, 200)
+	request("PATCH", piecePath+"/publication", "worker", "publish-denied", `{"version":5,"publishedAt":"2027-01-10T12:00:00Z"}`, 403)
+	recorded := request("PATCH", piecePath+"/publication", "manager", "published", `{"version":5,"publishedAt":"2027-01-10T12:00:00Z"}`, 200)
+	if recorded["stage"] != "scheduled" || recorded["publishedAt"] != "2027-01-10T12:00:00Z" {
+		t.Fatalf("unexpected publication outcome: %#v", recorded)
+	}
+	request("PATCH", linkPath, "manager", "unlink", `{"version":1,"contentIds":[]}`, 200)
+	contentAudit := request("GET", "/audit?recordType=content&recordId="+contentID, "manager", "", "", 200)
+	if len(contentAudit["items"].([]any)) != 5 {
+		t.Fatalf("expected a single audited entry for each successful content edit: %#v", contentAudit)
+	}
+	request("GET", piecePath, "worker", "", "", 404)
+	request("PATCH", piecePath+"/stage", "worker", "move", `{"version":4,"stage":"scheduled"}`, 404)
 }

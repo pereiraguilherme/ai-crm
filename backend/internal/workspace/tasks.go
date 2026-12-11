@@ -26,6 +26,7 @@ type task struct {
 	AssigneeID      string     `bson:"assigneeId" json:"assigneeId,omitempty"`
 	DueAt           *time.Time `bson:"dueAt" json:"dueAt"`
 	BriefRevisionID string     `bson:"briefRevisionId" json:"briefRevisionId,omitempty"`
+	ContentIDs      []string   `bson:"contentIds,omitempty" json:"contentIds,omitempty"`
 	CompletedAt     *time.Time `bson:"completedAt" json:"completedAt,omitempty"`
 	Version         int        `bson:"version" json:"version"`
 }
@@ -52,6 +53,7 @@ type taskFields struct {
 	AssigneeID      *string          `json:"assigneeId"`
 	DueAt           *json.RawMessage `json:"dueAt"`
 	BriefRevisionID *string          `json:"briefRevisionId"`
+	ContentIDs      *[]string        `json:"contentIds"`
 	Version         int              `json:"version"`
 }
 
@@ -156,7 +158,7 @@ func taskPatchPermission(a actor, fields map[string]json.RawMessage) error {
 	for _, field := range keys(fields) {
 		switch field {
 		case "title", "instructions", "links", "status":
-		case "kind", "clientId", "assigneeId", "dueAt", "briefRevisionId":
+		case "kind", "clientId", "assigneeId", "dueAt", "briefRevisionId", "contentIds":
 			return forbidden
 		default:
 			return badInput
@@ -205,7 +207,7 @@ func taskChanges(before, after task) []string {
 		{"links", before.Links, after.Links}, {"status", before.Status, after.Status},
 		{"kind", before.Kind, after.Kind}, {"clientId", before.ClientID, after.ClientID},
 		{"assigneeId", before.AssigneeID, after.AssigneeID}, {"dueAt", before.DueAt, after.DueAt},
-		{"briefRevisionId", before.BriefRevisionID, after.BriefRevisionID}, {"completedAt", before.CompletedAt, after.CompletedAt},
+		{"briefRevisionId", before.BriefRevisionID, after.BriefRevisionID}, {"contentIds", before.ContentIDs, after.ContentIDs}, {"completedAt", before.CompletedAt, after.CompletedAt},
 	} {
 		if !reflect.DeepEqual(field.old, field.new) {
 			changed = append(changed, field.name)
@@ -234,6 +236,9 @@ func applyTask(t *task, fields map[string]json.RawMessage) error {
 		if pair.in != nil {
 			*pair.dest = strings.TrimSpace(*pair.in)
 		}
+	}
+	if input.ContentIDs != nil {
+		t.ContentIDs = *input.ContentIDs
 	}
 	if input.Links != nil {
 		t.Links = *input.Links
@@ -286,6 +291,20 @@ func (s service) validateTask(ctx context.Context, a actor, t task) error {
 		err := s.collection("staff").FindOne(ctx, bson.M{"agencyId": a.AgencyID, "userId": t.AssigneeID, "active": true}).Err()
 		if err != nil {
 			return referenceError(err)
+		}
+	}
+	seenContent := map[string]bool{}
+	for _, contentID := range t.ContentIDs {
+		if contentID == "" || t.ClientID == "" || seenContent[contentID] {
+			return badInput
+		}
+		seenContent[contentID] = true
+		c, err := s.findContent(ctx, a, contentID)
+		if err != nil {
+			return referenceError(err)
+		}
+		if c.ClientID != t.ClientID {
+			return badInput
 		}
 	}
 	if t.BriefRevisionID != "" {

@@ -63,6 +63,9 @@ func EnsureIndexes(ctx context.Context, db *mongo.Database) error {
 		{"briefs", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}}, true},
 		{"brief_revisions", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}, {Key: "number", Value: 1}}, true},
 		{"tasks", bson.D{{Key: "agencyId", Value: 1}, {Key: "assigneeId", Value: 1}, {Key: "clientId", Value: 1}}, false},
+		{"tasks", bson.D{{Key: "agencyId", Value: 1}, {Key: "assigneeId", Value: 1}, {Key: "contentIds", Value: 1}}, false},
+		{"content", bson.D{{Key: "agencyId", Value: 1}, {Key: "clientId", Value: 1}}, false},
+		{"content_versions", bson.D{{Key: "agencyId", Value: 1}, {Key: "contentId", Value: 1}}, false},
 		{"task_comments", bson.D{{Key: "agencyId", Value: 1}, {Key: "taskId", Value: 1}}, false},
 		{"audit", bson.D{{Key: "agencyId", Value: 1}, {Key: "recordType", Value: 1}, {Key: "recordId", Value: 1}}, false},
 	} {
