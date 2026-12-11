@@ -5,6 +5,7 @@ x-backend: &backend
     MONGO_DATABASE: agency_workspace
     AUTH0_ISSUER: ${AUTH0_ISSUER:-}
     AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:-}
+    DEV_AUTH: ${DEV_AUTH:-true}
     MEDIA_DRIVE_BINDINGS: ${MEDIA_DRIVE_BINDINGS:-}
     REVIEW_SIGNING_KEY: ${REVIEW_SIGNING_KEY:-}
     REVIEW_STREAMS_PER_LINK: ${REVIEW_STREAMS_PER_LINK:-4}
@@ -95,9 +96,7 @@ services:
     build: ./web
     environment:
       API_PROXY_TARGET: http://api:8080
-      VITE_AUTH0_DOMAIN: ${AUTH0_DOMAIN:-}
-      VITE_AUTH0_CLIENT_ID: ${AUTH0_CLIENT_ID:-}
-      VITE_AUTH0_AUDIENCE: ${AUTH0_AUDIENCE:-}
+      VITE_DEVELOPMENT_AUTH: ${DEV_AUTH:-true}
     ports:
       - "127.0.0.1:${WEB_PORT:-5173}:5173"
     depends_on:
